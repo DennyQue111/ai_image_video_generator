@@ -25,6 +25,7 @@ from routes.image_tools import router as image_tools_router
 from routes.media import router as media_router
 from routes.projects import router as projects_router
 from routes.prompt_tools import router as prompt_tools_router
+from routes.runninghub import router as runninghub_router
 from routes.shot_breakdown import router as shot_breakdown_router
 
 app = FastAPI(title="AI 图片视频生成器", version="1.0.0")
@@ -63,6 +64,7 @@ async def root():
 app.include_router(generation_router)
 app.include_router(image_tools_router)
 app.include_router(prompt_tools_router)
+app.include_router(runninghub_router)
 app.include_router(editing_studio_router)
 app.include_router(media_router)
 app.include_router(projects_router)

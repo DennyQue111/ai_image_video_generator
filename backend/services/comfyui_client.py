@@ -4420,14 +4420,16 @@ class ComfyUIClient:
             "4": {"class_type": "CLIPLoader", "inputs": {"clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors", "type": "minimax", "device": "default"}},
             "5": {"class_type": "VAELoader", "inputs": {"vae_name": "minimax_h3_video_vae_int8_convrot.safetensors"}},
             "6": {"class_type": "VAELoader", "inputs": {"vae_name": "minimax_h3_audio_vae_fp32.safetensors"}},
-            "7": {"class_type": "PrimitiveStringMultiline", "inputs": {"value": normalized_prompt}},
             "8": {"class_type": "PrimitiveFloat", "inputs": {"value": duration_seconds}},
             "9": {"class_type": "ComfyMathExpression", "inputs": {"expression": f"max(5, round(a * {fps})) + (5 - (max(5, round(a * {fps})) % 17)) % 17", "values.a": ["8", 0]}},
             # Match the official Pika Ref2VA graph: native conditioning and
             # separate standard video/audio VAE decoding paths.
             "10": {"class_type": "MiniMaxH3ReferenceToVideo", "inputs": {
                 "clip": ["4", 0], "vae": ["5", 0], "audio_vae": ["6", 0],
-                "prompt": ["7", 0], "width": width, "height": height, "length": frames,
+                # Keep prompt as a direct widget input on MiniMaxH3ReferenceToVideo.
+                # This exposes the prompt field directly to RunningHub's API instead
+                # of hiding it behind a PrimitiveStringMultiline output link.
+                "prompt": normalized_prompt, "width": width, "height": height, "length": frames,
                 "ref_image_size": "max",
             }},
             "11": {"class_type": "RandomNoise", "inputs": {"noise_seed": max(0, int(seed))}},

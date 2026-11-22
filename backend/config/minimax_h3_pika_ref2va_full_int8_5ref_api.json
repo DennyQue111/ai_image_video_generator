@@ -37,12 +37,6 @@
       "vae_name": "minimax_h3_audio_vae_fp32.safetensors"
     }
   },
-  "7": {
-    "class_type": "PrimitiveStringMultiline",
-    "inputs": {
-      "value": "<Picture 1> as the visual reference. <Picture 2> as the visual reference. <Picture 3> as the visual reference. <Picture 4> as the visual reference. <Picture 5> as the visual reference. A cinematic shot, natural motion, detailed lighting."
-    }
-  },
   "8": {
     "class_type": "PrimitiveFloat",
     "inputs": {
@@ -78,10 +72,7 @@
         "6",
         0
       ],
-      "prompt": [
-        "7",
-        0
-      ],
+      "prompt": "A cinematic shot, natural motion, detailed lighting.",
       "width": 1344,
       "height": 768,
       "length": [
@@ -94,19 +85,19 @@
         0
       ],
       "ref_images.ref_image_1": [
-      "22",
+        "22",
         0
       ],
       "ref_images.ref_image_2": [
-      "24",
+        "24",
         0
       ],
       "ref_images.ref_image_3": [
-      "26",
+        "26",
         0
       ],
       "ref_images.ref_image_4": [
-      "28",
+        "28",
         0
       ]
     }

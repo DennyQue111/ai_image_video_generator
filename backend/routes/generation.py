@@ -517,7 +517,8 @@ async def generate_camera_angle(request: CameraAngleRequest):
         logger.error("[API] camera-angle failed: %s", e)
         raise HTTPException(status_code=500, detail=f"相机角度生成失败: {str(e)}")
 
-@router.post("/api/image-to-video")
+@router.post("/api/image-to-video", include_in_schema=False)
+@router.post("/api/local/image-to-video")
 async def image_to_video(request: ImageToVideoRequest):
     """
     图生视频
