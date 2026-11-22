@@ -130,6 +130,7 @@ export default function EditingStudio() {
         }} />
         <PreviewPanel
           activeInfo={activeInfo}
+          clips={clips}
           videoRef={videoRef}
           playhead={playhead}
           totalDuration={totalDuration}

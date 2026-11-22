@@ -1,11 +1,12 @@
 import { Clapperboard, Pause, Play, Columns } from 'lucide-react'
 import { formatTime, formatTimecode, gradeFilter } from '../utils/format'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { getSourceFrameRate } from '../utils/frameRateCache'
 
-export default function PreviewPanel({ activeInfo, videoRef, playhead, totalDuration, playing, onTogglePlayback, onSeek, onLoadedMetadata, onVideoTime, onVideoEnded, selectedClip, splitPreview, onToggleSplit, timelineFrameRate = 24 }) {
+export default function PreviewPanel({ activeInfo, clips = [], videoRef, playhead, totalDuration, playing, onTogglePlayback, onSeek, onLoadedMetadata, onVideoTime, onVideoEnded, selectedClip, splitPreview, onToggleSplit, timelineFrameRate = 24 }) {
   const [sourceFrameRate, setSourceFrameRate] = useState(24)
   const [sourceDuration, setSourceDuration] = useState(0)
+  const audioRefs = useRef(new Map())
   const sourceTime = selectedClip && selectedClip.type === 'video'
     ? Math.min(Math.max(0, playhead - (selectedClip.timelineStart || 0)) + (selectedClip.start || 0), selectedClip.end || Number.POSITIVE_INFINITY)
     : Math.max(0, playhead - (selectedClip?.timelineStart || 0))
@@ -17,8 +18,34 @@ export default function PreviewPanel({ activeInfo, videoRef, playhead, totalDura
     getSourceFrameRate(selectedClip.assetId).then((fps) => { if (!cancelled && fps) setSourceFrameRate(fps) })
     return () => { cancelled = true }
   }, [selectedClip?.id, selectedClip?.type, selectedClip?.assetId])
+  useEffect(() => {
+    const activeAudioIds = new Set()
+    for (const clip of clips) {
+      if (clip.type !== 'audio') continue
+      const audio = audioRefs.current.get(clip.id)
+      if (!audio) continue
+      const duration = Math.max(0, (Number(clip.end) || 0) - (Number(clip.start) || 0))
+      const offset = playhead - (Number(clip.timelineStart) || 0)
+      const isActive = offset >= 0 && offset < duration
+      if (!isActive) {
+        audio.pause()
+        continue
+      }
+      activeAudioIds.add(clip.id)
+      const sourceTime = (Number(clip.start) || 0) + offset
+      const targetTime = Math.min(sourceTime, Math.max(0, (audio.duration || sourceTime) - 0.03))
+      const seekThreshold = playing ? 0.35 : 0.015
+      if (Number.isFinite(targetTime) && Math.abs(audio.currentTime - targetTime) > seekThreshold) audio.currentTime = targetTime
+      if (playing) audio.play().catch(() => {})
+      else audio.pause()
+    }
+    // Pause any audio whose clip was removed while it was playing.
+    for (const [id, audio] of audioRefs.current) {
+      if (!activeAudioIds.has(id) && !clips.some((clip) => clip.id === id && clip.type === 'audio')) audio.pause()
+    }
+  }, [clips, playhead, playing])
   const renderClip = (clip, isTimeline = false) => clip ? clip.type === 'video' ? (
-    <video ref={isTimeline ? videoRef : undefined} src={clip.src} muted={!isTimeline || !playing} playsInline controls={!isTimeline} onLoadedMetadata={isTimeline ? onLoadedMetadata : undefined} onTimeUpdate={isTimeline ? onVideoTime : undefined} onEnded={isTimeline ? onVideoEnded : undefined} style={{ filter: gradeFilter(clip.grade) }} />
+    <video ref={isTimeline ? videoRef : undefined} src={clip.src} muted playsInline controls={!isTimeline} onLoadedMetadata={isTimeline ? onLoadedMetadata : undefined} onTimeUpdate={isTimeline ? onVideoTime : undefined} onEnded={isTimeline ? onVideoEnded : undefined} style={{ filter: gradeFilter(clip.grade) }} />
   ) : <img src={clip.src} alt="预览" style={{ filter: gradeFilter(clip.grade) }} /> : <div className="edit-preview-placeholder"><Clapperboard size={38} /><span>{isTimeline ? '从素材库添加镜头开始剪辑' : '选择一个片段预览'}</span></div>
   return (
     <section className="editing-preview-column">
@@ -26,6 +53,12 @@ export default function PreviewPanel({ activeInfo, videoRef, playhead, totalDura
       <div className={`edit-preview-stages ${splitPreview ? 'split' : ''}`}>
         {splitPreview && <div className="edit-preview-pane"><div className="edit-preview-pane-title">片段预览 · {selectedClip?.name || '未选择片段'}<span className="edit-preview-timecode">{formatTimecode(sourceTime, sourceFrameRate)}{sourceDuration > 0 ? ` / ${formatTimecode(sourceDuration, sourceFrameRate)}` : ''}</span></div><div className="edit-preview-stage">{selectedClip?.type === 'video' ? <video src={selectedClip.src} muted controls playsInline onLoadedMetadata={(event) => setSourceDuration(event.currentTarget.duration || 0)} style={{ filter: gradeFilter(selectedClip.grade) }} /> : renderClip(selectedClip)}</div></div>}
         <div className="edit-preview-pane"><div className="edit-preview-pane-title">时间线预览<span className="edit-preview-timecode">{formatTimecode(playhead, timelineFrameRate)} / {formatTimecode(totalDuration, timelineFrameRate)}</span></div><div className="edit-preview-stage">{renderClip(activeInfo?.clip, true)}</div></div>
+      </div>
+      <div className="edit-timeline-audio-players" aria-hidden="true">
+        {clips.filter((clip) => clip.type === 'audio').map((clip) => <audio key={clip.id} ref={(element) => {
+          if (element) audioRefs.current.set(clip.id, element)
+          else audioRefs.current.delete(clip.id)
+        }} src={clip.src} preload="auto" />)}
       </div>
       <div className="edit-transport">
         <button className="edit-play-button" onClick={onTogglePlayback}>{playing ? <Pause size={17} /> : <Play size={17} />}{playing ? '暂停' : '播放'}</button>

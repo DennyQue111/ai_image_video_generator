@@ -17,6 +17,7 @@ export default defineConfig({
     // are proxied to the backend below; the backend itself is not exposed
     // directly by this setting.
     host: '0.0.0.0',
+    allowedHosts: ['app.dennyqueaivideo.com'],
     port: Number(process.env.PORT || 5175),
     strictPort: true,
     proxy: {

@@ -484,6 +484,9 @@
   gap: 12px;
   color: #aebbd0;
 }
+.edit-timeline-audio-players {
+  display: none;
+}
 .edit-play-button {
   background: #2563eb;
   border-color: #3b82f6;
