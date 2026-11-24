@@ -18,6 +18,8 @@ API_BASE = "https://www.runninghub.cn/openapi/v2"
 PIKA_PROMPT_NODE_ID = "10"
 PIKA_DURATION_NODE_ID = "8"
 PIKA_FPS_NODE_ID = "19"
+PIKA_WIDTH_NODE_ID = "37"
+PIKA_HEIGHT_NODE_ID = "38"
 # The published 5-slot app uses even-numbered LoadImage node IDs. The 9-slot
 # export preserves this pattern for slots 6-9.
 PIKA_IMAGE_NODE_IDS = tuple(str(20 + 2 * index) for index in range(9))
@@ -39,7 +41,7 @@ class RunningHubClient:
         if not self.api_key:
             raise RuntimeError("backend/.env 未配置 RUNNINGHUB_API_KEY")
         if not self.app_id:
-            raise RuntimeError("backend/.env 未配置 RUNNINGHUB_PIKA_APP_ID（请填入发布后的 9 图工作流 App ID）")
+            raise RuntimeError("backend/.env 未配置 RUNNINGHUB_PIKA_APP_ID（请填入发布后的 9 图应用 ID）")
         if not self.webhook_token:
             raise RuntimeError("backend/.env 未配置 RUNNINGHUB_WEBHOOK_TOKEN")
 
@@ -85,6 +87,8 @@ class RunningHubClient:
             {"nodeId": PIKA_PROMPT_NODE_ID, "fieldName": "prompt", "fieldValue": prompt, "description": "prompt"},
             {"nodeId": PIKA_DURATION_NODE_ID, "fieldName": "value", "fieldValue": str(duration_seconds), "description": "duration_seconds"},
             {"nodeId": PIKA_FPS_NODE_ID, "fieldName": "value", "fieldValue": str(fps), "description": "fps"},
+            {"nodeId": PIKA_WIDTH_NODE_ID, "fieldName": "value", "fieldValue": str(width), "description": "width"},
+            {"nodeId": PIKA_HEIGHT_NODE_ID, "fieldName": "value", "fieldValue": str(height), "description": "height"},
         ]
         uploaded_by_slot = dict(zip(PIKA_IMAGE_NODE_IDS, uploaded))
         for node_id in PIKA_IMAGE_NODE_IDS:
@@ -98,6 +102,7 @@ class RunningHubClient:
             })
 
         body = {
+            "addMetadata": True,
             "nodeInfoList": node_info_list,
             "instanceType": "default",
             "usePersonalQueue": "false",

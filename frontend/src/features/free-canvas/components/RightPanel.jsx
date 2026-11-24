@@ -139,6 +139,7 @@ export default function RightPanel({
   const [i2iHeight, setI2iHeight] = useState(1024) // 图生图输出高（像素 px）
   const [i2vPrompt, setI2vPrompt] = useState('')
   const [i2vDuration, setI2vDuration] = useState(5) // 视频时长（秒），范围 2-15
+  const [i2vProvider, setI2vProvider] = useState('runninghub')
 
   // 放大子页签：放大倍数
   const [upscaleRatio, setUpscaleRatio] = useState(2)
@@ -806,6 +807,11 @@ export default function RightPanel({
       {/* 图生视频 Tab */}
       {activeTab === 'i2v' && (
         <div>
+          <div className="panel-label">视频模型</div>
+          <select className="canvas-input" value={i2vProvider} onChange={(e) => setI2vProvider(e.target.value)} style={{ marginTop: 4, marginBottom: 8 }}>
+            <option value="runninghub">MiniMax_RH（RunningHub 云端）</option>
+            <option value="local">MiniMax_local（本地 ComfyUI）</option>
+          </select>
           <div className="right-panel-subtabs">
             <div className={`right-panel-subtab ${i2vSubTab === 'preset' ? 'active' : ''}`} onClick={() => setI2vSubTab('preset')}>预设</div>
             <div className={`right-panel-subtab ${i2vSubTab === 'shot' ? 'active' : ''}`} onClick={() => setI2vSubTab('shot')}>镜头表生成</div>
@@ -826,7 +832,7 @@ export default function RightPanel({
               : '已选 1 张图 · 单图生视频'}
           </div>
 
-          <div className="panel-label">提示词（可选）</div>
+          <div className="panel-label">提示词（{i2vProvider === 'runninghub' ? 'RunningHub 必填' : '可选'}）</div>
           <textarea
             className="canvas-textarea"
             placeholder="描述视频动作..."
@@ -847,7 +853,8 @@ export default function RightPanel({
             {loading ? '生成中...' : 'Qwen3 生成提示词'}
           </button>
 
-          <div className="panel-label" style={{ marginTop: 10 }}>工作流</div>
+          {i2vProvider === 'local' && <>
+          <div className="panel-label" style={{ marginTop: 10 }}>本地工作流</div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 6, marginTop: 4 }}>
             <button
               className={`canvas-btn ${i2vWorkflow === 'fl2va' ? 'canvas-btn-primary' : ''}`}
@@ -871,7 +878,8 @@ export default function RightPanel({
               Pika 多参考
             </button>
           </div>
-          {i2vWorkflow === 'fl2va' ? (
+          </>}
+          {i2vProvider === 'local' && i2vWorkflow === 'fl2va' ? (
             <div style={{ marginTop: 6 }}>
               <div className="panel-label">首帧</div>
               <select className="canvas-input" value={i2vFirstFrame?.id || ''} onChange={(e) => setI2vFirstFrameId(e.target.value)}>
@@ -887,7 +895,9 @@ export default function RightPanel({
             </div>
           ) : (
             <div style={{ color: '#888', fontSize: 11, marginTop: 5, lineHeight: 1.45 }}>
-              {i2vWorkflow === 'pika_ref2va'
+              {i2vProvider === 'runninghub'
+                ? 'RunningHub 云端 MiniMax H3 Pika Ref2VA，支持最多 9 张参考图。'
+                : i2vWorkflow === 'pika_ref2va'
                 ? 'Pika H3 Flex：Ref2VA 原生条件节点 + Pika LoRA + LCM 六步采样。'
                 : 'Ref2VA：多参考图 + T8 多速率采样工作流。'}
             </div>
@@ -946,17 +956,18 @@ export default function RightPanel({
           <button
             className="canvas-btn canvas-btn-success"
             style={{ width: '100%', marginTop: 8, justifyContent: 'center' }}
-            disabled={loading || (i2vWorkflow === 'fl2va' ? !i2vFirstFrame : i2vImageOptions.length === 0)}
+            disabled={loading || (i2vProvider === 'local' && i2vWorkflow === 'fl2va' ? !i2vFirstFrame : i2vImageOptions.length === 0)}
             onClick={() => onImageToVideo(
               i2vPrompt,
               i2vDuration,
               i2vAspect,
               i2vWorkflow,
               i2vImageOptions,
-              i2vWorkflow === 'fl2va' ? { firstFrame: i2vFirstFrame, lastFrame: i2vLastFrame } : null,
+              i2vProvider === 'local' && i2vWorkflow === 'fl2va' ? { firstFrame: i2vFirstFrame, lastFrame: i2vLastFrame } : null,
+              i2vProvider,
             )}
           >
-            <Video size={16} /> {loading ? '生成中...' : i2vWorkflow === 'fl2va' ? 'FL2VA 首尾帧生成' : (i2vImageOptions.length > 1 ? `多参考图生视频（${i2vImageOptions.length} 张）` : '参考图生视频')}
+            <Video size={16} /> {loading ? '生成中...' : i2vProvider === 'runninghub' ? (i2vImageOptions.length > 1 ? `MiniMax_RH 多参考生成（${i2vImageOptions.length} 张）` : 'MiniMax_RH 参考图生成') : i2vWorkflow === 'fl2va' ? 'FL2VA 首尾帧生成' : (i2vImageOptions.length > 1 ? `多参考图生视频（${i2vImageOptions.length} 张）` : '参考图生视频')}
           </button>
           </>}
 
@@ -994,8 +1005,8 @@ export default function RightPanel({
               <textarea className="canvas-textarea" rows={8} value={shotVideoPrompt} onChange={(e) => setShotVideoPrompt(e.target.value)} placeholder="生成后可在这里检查或编辑提示词" style={{ marginTop: 4 }} />
               <div className="panel-label" style={{ marginTop: 8 }}>视频时长</div>
               <input className="canvas-input" type="number" min={2} max={15} value={shotVideoDuration} onChange={(e) => setShotVideoDuration(Math.max(2, Math.min(15, Number(e.target.value) || 5)))} style={{ marginTop: 4 }} />
-              <button className="canvas-btn canvas-btn-success" style={{ width: '100%', marginTop: 8, justifyContent: 'center' }} disabled={loading || !shotVideoPrompt.trim() || !characterRef || !frameRef || characterRef.id === frameRef.id} onClick={() => onImageToVideo(shotVideoPrompt, shotVideoDuration, '16:9', 'int8', [characterRef, frameRef])}>
-                <Video size={16} /> {loading ? '生成中...' : '使用 MiniMax INT8 生成镜头视频'}
+              <button className="canvas-btn canvas-btn-success" style={{ width: '100%', marginTop: 8, justifyContent: 'center' }} disabled={loading || !shotVideoPrompt.trim() || !characterRef || !frameRef || characterRef.id === frameRef.id} onClick={() => onImageToVideo(shotVideoPrompt, shotVideoDuration, '16:9', 'int8', [characterRef, frameRef], null, i2vProvider)}>
+                <Video size={16} /> {loading ? '生成中...' : i2vProvider === 'runninghub' ? '使用 MiniMax_RH 生成镜头视频' : '使用 MiniMax_local 生成镜头视频'}
               </button>
             </div>
           )}

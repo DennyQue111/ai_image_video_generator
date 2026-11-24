@@ -866,8 +866,10 @@ export default function FreeCanvas() {
   }
 
   // 图生视频：选中图片 → 生成视频 → 自动连线
-  const handleImageToVideo = async (prompt, duration = 5, aspect = '16:9', workflowType = 'ref2va', referenceElements = null, keyframes = null) => {
-    const isFl2va = workflowType === 'fl2va'
+  const handleImageToVideo = async (prompt, duration = 5, aspect = '16:9', workflowType = 'ref2va', referenceElements = null, keyframes = null, provider = 'runninghub') => {
+    const isRunningHub = provider === 'runninghub'
+    const activeWorkflow = isRunningHub ? 'pika_ref2va' : workflowType
+    const isFl2va = !isRunningHub && activeWorkflow === 'fl2va'
     const imgs = isFl2va
       ? [keyframes?.firstFrame, keyframes?.lastFrame].filter(Boolean)
       : (referenceElements?.length ? referenceElements : (selectedElements.length > 0 ? selectedElements : selectedElement ? [selectedElement] : []))
@@ -876,37 +878,68 @@ export default function FreeCanvas() {
       return
     }
     if (imgs.length === 0) return
+    if (isRunningHub && !prompt?.trim()) {
+      alert('RunningHub 图生视频需要先填写提示词')
+      return
+    }
     if (!isFl2va && imgs.length > 9) {
       alert('最多支持 9 张参考图，请减少选中数量')
       return
     }
-    if (workflowType === 'pika_ref2va' && duration > 8 && !confirm(`Pika H3 Flex ${duration}s 多参考生成在 12GB 显存上可能耗时较长或 OOM，是否继续？`)) return
+    if (!isRunningHub && activeWorkflow === 'pika_ref2va' && duration > 8 && !confirm(`本地 Pika H3 Flex ${duration}s 多参考生成在 12GB 显存上可能耗时较长或 OOM，是否继续？`)) return
     // 12GB 显存软警告：>8s 容易 OOM
-    if (duration > 8 && !confirm(`视频时长 ${duration}s 在 12GB 显存上可能 OOM，是否继续？`)) {
+    if (!isRunningHub && duration > 8 && !confirm(`视频时长 ${duration}s 在 12GB 显存上可能 OOM，是否继续？`)) {
       return
     }
     // 分辨率映射
     const [width, height] = aspect === '9:16' ? [768, 1344] : [1344, 768]
     setLoading(true)
     try {
-      const payload = {
-        model: 'comfyui-minimax',
-        duration,
-        prompt: prompt || '',
-        width,
-        height,
-        workflow_type: workflowType,
-      }
-      if (isFl2va) {
-        payload.first_frame_image = keyframes.firstFrame.src
-        payload.last_frame_image = keyframes.lastFrame?.src || ''
+      let video
+      if (isRunningHub) {
+        const submitted = await axios.post('/api/runninghub/minimax-pika', {
+          prompt,
+          duration,
+          width,
+          height,
+          fps: 24,
+          reference_images: imgs.map((el) => el.src),
+        })
+        const taskId = submitted.data.taskId
+        if (!taskId) throw new Error(submitted.data.errorMessage || 'RunningHub 未返回任务 ID')
+
+        let taskResult = submitted.data
+        for (let attempt = 0; attempt < 720; attempt += 1) {
+          if (taskResult.status === 'SUCCESS') break
+          if (['FAILED', 'CANCELED'].includes(taskResult.status)) {
+            throw new Error(taskResult.errorMessage || taskResult.failedReason?.message || `RunningHub 任务${taskResult.status}`)
+          }
+          await new Promise((resolve) => window.setTimeout(resolve, 5000))
+          const statusResponse = await axios.get(`/api/runninghub/tasks/${encodeURIComponent(taskId)}`)
+          taskResult = statusResponse.data
+        }
+        if (taskResult.status !== 'SUCCESS') throw new Error('RunningHub 生成超时，请稍后在 RunningHub 查看任务')
+        video = taskResult.videos?.[0]
       } else {
-        payload.reference_images = imgs.map((el) => el.src)
+        const payload = {
+          model: 'comfyui-minimax',
+          duration,
+          prompt: prompt || '',
+          width,
+          height,
+          workflow_type: activeWorkflow,
+        }
+        if (isFl2va) {
+          payload.first_frame_image = keyframes.firstFrame.src
+          payload.last_frame_image = keyframes.lastFrame?.src || ''
+        } else {
+          payload.reference_images = imgs.map((el) => el.src)
+        }
+        const res = await axios.post('/api/image-to-video', payload)
+        video = res.data.videos?.[0]
       }
-      const res = await axios.post('/api/image-to-video', payload)
-      if (res.data.success && res.data.videos?.[0]) {
-        const vid = res.data.videos[0]
-        const vidUrl = vid.url || vid.local_url
+      if (video) {
+        const vidUrl = video.url || video.local_url
         // 视频节点放在所有源图最右侧 + 从每个源图连线到结果
         const maxX = Math.max(...imgs.map((el) => (el.x || 0) + (el.width || 256)))
         const minY = Math.min(...imgs.map((el) => el.y || 0))

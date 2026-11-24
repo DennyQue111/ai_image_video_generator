@@ -215,6 +215,8 @@
 .export-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .editing-export-dialog > header { font-size: 15px; }
 .export-field { min-width: 0; flex: 1; display: grid; gap: 6px; color: #aebbd0; font-size: 12px; }
+.export-path-row { min-width: 0; display: flex; align-items: center; gap: 8px; }
+.export-path-name { flex: 1; min-width: 0; overflow: hidden; color: #cbd5e1; text-overflow: ellipsis; white-space: nowrap; }
 .export-field input,
 .export-field select {
   width: 100%;

@@ -22,6 +22,7 @@ EDITING_AUDIO_EXPORT_DIR = EDITING_EXPORT_DIR / "audio"
 EDITING_VIDEO_EXPORT_DIR.mkdir(parents=True, exist_ok=True)
 EDITING_AUDIO_EXPORT_DIR.mkdir(parents=True, exist_ok=True)
 _EDITING_EXPORTS = {}
+_TIMELINE_FLOAT_EPSILON = 1e-9
 
 
 class EditingExportRequest(BaseModel):
@@ -79,16 +80,23 @@ def _run_editing_export(export_id: str, request_data: dict):
         for index, clip in enumerate(clips):
             duration = max(0.04, float(clip.get("end", 0)) - float(clip.get("start", 0)))
             start = max(cursor, float(clip.get("timelineStart", cursor)))
-            if start > cursor:
+            gap_duration = start - cursor
+            # Frame-derived timeline positions can differ by a few floating-
+            # point ulps; that is not a real gap and FFmpeg rejects near-zero
+            # durations passed to anullsrc.
+            if gap_duration > _TIMELINE_FLOAT_EPSILON:
                 gap_index = sum(1 for token in inputs if token == "-i")
-                inputs.extend(["-f", "lavfi", "-t", str(start - cursor), "-i", f"color=c=black:s={width}x{height}:r={fps}"])
+                inputs.extend(["-f", "lavfi", "-t", f"{gap_duration:.9f}", "-i", f"color=c=black:s={width}x{height}:r={fps}"])
                 if video_mode:
                     filters.append(f"[{gap_index}:v]setsar=1,fps={fps},format=yuv420p,setpts=PTS-STARTPTS[v{gap_index}]")
                     video_segments.append(f"[v{gap_index}]")
                 if include_audio:
-                    filters.append(f"anullsrc=r=48000:cl=stereo:d={start - cursor},asetpts=PTS-STARTPTS[a{gap_index}]")
+                    filters.append(f"anullsrc=r=48000:cl=stereo:d={gap_duration:.9f},asetpts=PTS-STARTPTS[a{gap_index}]")
                     audio_segments.append(f"[a{gap_index}]")
                 cursor = start
+            else:
+                # Snap tiny positive residue so adjacent clips stay adjacent.
+                start = cursor
             asset_id = str(clip.get("assetId") or "")
             source = resolve_cache_path(asset_id)
             try:

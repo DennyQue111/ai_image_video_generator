@@ -7,6 +7,19 @@ export default function PreviewPanel({ activeInfo, clips = [], videoRef, playhea
   const [sourceFrameRate, setSourceFrameRate] = useState(24)
   const [sourceDuration, setSourceDuration] = useState(0)
   const audioRefs = useRef(new Map())
+  const audioRefCallbacks = useRef(new Map())
+  const getAudioRef = (clipId) => {
+    if (!audioRefCallbacks.current.has(clipId)) {
+      audioRefCallbacks.current.set(clipId, (element) => {
+        if (element) audioRefs.current.set(clipId, element)
+        else {
+          audioRefs.current.delete(clipId)
+          audioRefCallbacks.current.delete(clipId)
+        }
+      })
+    }
+    return audioRefCallbacks.current.get(clipId)
+  }
   const sourceTime = selectedClip && selectedClip.type === 'video'
     ? Math.min(Math.max(0, playhead - (selectedClip.timelineStart || 0)) + (selectedClip.start || 0), selectedClip.end || Number.POSITIVE_INFINITY)
     : Math.max(0, playhead - (selectedClip?.timelineStart || 0))
@@ -36,8 +49,14 @@ export default function PreviewPanel({ activeInfo, clips = [], videoRef, playhea
       const targetTime = Math.min(sourceTime, Math.max(0, (audio.duration || sourceTime) - 0.03))
       const seekThreshold = playing ? 0.35 : 0.015
       if (Number.isFinite(targetTime) && Math.abs(audio.currentTime - targetTime) > seekThreshold) audio.currentTime = targetTime
-      if (playing) audio.play().catch(() => {})
-      else audio.pause()
+      // `playhead` advances 25 times per second. Avoid issuing another play()
+      // request on every tick; repeated requests can interrupt startup or
+      // resynchronization when several audio clips are active together.
+      if (playing) {
+        if (audio.paused) audio.play().catch(() => {})
+      } else {
+        audio.pause()
+      }
     }
     // Pause any audio whose clip was removed while it was playing.
     for (const [id, audio] of audioRefs.current) {
@@ -55,10 +74,7 @@ export default function PreviewPanel({ activeInfo, clips = [], videoRef, playhea
         <div className="edit-preview-pane"><div className="edit-preview-pane-title">时间线预览<span className="edit-preview-timecode">{formatTimecode(playhead, timelineFrameRate)} / {formatTimecode(totalDuration, timelineFrameRate)}</span></div><div className="edit-preview-stage">{renderClip(activeInfo?.clip, true)}</div></div>
       </div>
       <div className="edit-timeline-audio-players" aria-hidden="true">
-        {clips.filter((clip) => clip.type === 'audio').map((clip) => <audio key={clip.id} ref={(element) => {
-          if (element) audioRefs.current.set(clip.id, element)
-          else audioRefs.current.delete(clip.id)
-        }} src={clip.src} preload="auto" />)}
+        {clips.filter((clip) => clip.type === 'audio').map((clip) => <audio key={clip.id} ref={getAudioRef(clip.id)} src={clip.src} preload="auto" />)}
       </div>
       <div className="edit-transport">
         <button className="edit-play-button" onClick={onTogglePlayback}>{playing ? <Pause size={17} /> : <Play size={17} />}{playing ? '暂停' : '播放'}</button>

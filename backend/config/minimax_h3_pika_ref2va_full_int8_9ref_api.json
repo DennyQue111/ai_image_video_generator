@@ -40,13 +40,13 @@
   "8": {
     "class_type": "PrimitiveFloat",
     "inputs": {
-      "value": 5
+      "value": 8
     }
   },
   "9": {
     "class_type": "ComfyMathExpression",
     "inputs": {
-      "expression": "max(17, round(a * b)) + (5 - (max(17, round(a * b)) % 17)) % 17",
+      "expression": "max(5, round(a * b)) + (5 - (max(5, round(a * b)) % 17)) % 17",
       "values.a": [
         "8",
         0
@@ -73,8 +73,14 @@
         0
       ],
       "prompt": "A cinematic shot, natural motion, detailed lighting.",
-      "width": 1344,
-      "height": 768,
+      "width": [
+        "37",
+        0
+      ],
+      "height": [
+        "38",
+        0
+      ],
       "length": [
         "9",
         0
@@ -284,6 +290,18 @@
     "class_type": "LoadImage",
     "inputs": {
       "image": "None"
+    }
+  },
+  "37": {
+    "class_type": "PrimitiveInt",
+    "inputs": {
+      "value": 1344
+    }
+  },
+  "38": {
+    "class_type": "PrimitiveInt",
+    "inputs": {
+      "value": 768
     }
   }
 }
