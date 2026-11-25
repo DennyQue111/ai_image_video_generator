@@ -672,6 +672,24 @@
   flex: 1;
   min-height: 0;
   overflow: auto;
+  scrollbar-width: auto;
+  scrollbar-color: #7187a8 #1b2435;
+}
+.timeline-scroll::-webkit-scrollbar {
+  width: 13px;
+  height: 16px;
+}
+.timeline-scroll::-webkit-scrollbar-track {
+  background: #1b2435;
+  border-radius: 8px;
+}
+.timeline-scroll::-webkit-scrollbar-thumb {
+  background: #7187a8;
+  border: 3px solid #1b2435;
+  border-radius: 8px;
+}
+.timeline-scroll::-webkit-scrollbar-thumb:hover {
+  background: #9bb8df;
 }
 .timeline-selection-marquee {
   position: fixed;
