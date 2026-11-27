@@ -10,10 +10,15 @@ from services.comfyui_client import get_comfyui_client
 from services.generation_assets import _resolve_image_data, _save_comfyui_image, _to_full_url
 from services.google_ai_client import GoogleAIClient
 from services.llm_vision_service import LLMVisionService
+from services.auth_store import user_cache_root
+from services.auth_store import resolve_owned_cache_path
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
-OUTPUT_DIR = Path(PROJECT_FILE_PATH) / "generation" / "exports"
+def _output_dir():
+    path = user_cache_root() / "generation" / "exports"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 class InpaintRequest(BaseModel):
@@ -151,7 +156,7 @@ async def upscale_image(request: UpscaleImageRequest):
         logger.info("[API] upscale src=%dx%d, ratio=%d, target resolution=%d%s",
                     src_w, src_h, request.ratio, resolution, " (capped)" if capped else "")
 
-    task_folder = OUTPUT_DIR / "upscale"
+        task_folder = _output_dir() / "upscale"
     try:
         result = await comfyui.generate_seedvr2_upscale_and_wait(
             source_image_url=full_url,
@@ -206,7 +211,7 @@ async def gemini_inpaint(request: InpaintRequest):
         else:
             mask_data, _, _ = _resolve_image_data(_to_full_url(request.mask_image))
 
-        task_folder = OUTPUT_DIR / "inpaint"
+        task_folder = _output_dir() / "inpaint"
         result = await client.generate_inpaint_and_save(
             prompt=request.prompt,
             base_image_data=base_data,
@@ -276,7 +281,7 @@ async def comfyui_inpaint(request: ComfyInpaintRequest):
             image["filename"], image.get("subfolder", ""), image.get("type", "output")
         )
         prefix = "flux3_inpaint" if request.model == "comfyui-flux3-inpaint" else "flux2_inpaint"
-        saved = _save_comfyui_image(comfyui_url, OUTPUT_DIR / "inpaint", prefix)
+        saved = _save_comfyui_image(comfyui_url, _output_dir() / "inpaint", prefix)
         return {"success": True, "model": request.model, "images": [saved]}
     except HTTPException:
         raise
@@ -340,7 +345,7 @@ async def refine_analyze(request: RefineAnalyzeRequest):
         raise HTTPException(status_code=400, detail="请上传图片（仅支持本地上传的图片）")
 
     relative = raw_url.split("/static/projects/", 1)[1]
-    image_path = resolve_cache_path(relative)
+    image_path = resolve_owned_cache_path(relative)
     if not image_path.exists():
         raise HTTPException(status_code=404, detail=f"图片文件不存在: {image_path}")
 
@@ -386,7 +391,7 @@ async def refine_generate(request: RefineGenerateRequest):
         raise HTTPException(status_code=503, detail="ComfyUI 未运行，请先启动 ComfyUI")
 
     source_image_url = _to_full_url(request.image)
-    task_folder = OUTPUT_DIR / "refine"
+    task_folder = _output_dir() / "refine"
 
     try:
         logger.info("[API] refine-generate: workflow=%s prompt=%s", request.model, request.prompt[:500])
@@ -453,7 +458,7 @@ async def scene_hdr(request: SceneHDRRequest):
         raise HTTPException(status_code=400, detail="请上传场景图（仅支持本地上传的图片）")
 
     relative = raw_url.split("/static/projects/", 1)[1]
-    scene_image_path = resolve_cache_path(relative)
+    scene_image_path = resolve_owned_cache_path(relative)
     if not scene_image_path.exists():
         raise HTTPException(status_code=404, detail=f"场景图文件不存在: {scene_image_path}")
 
@@ -487,7 +492,7 @@ async def scene_hdr(request: SceneHDRRequest):
     if not await comfyui.check_connection():
         raise HTTPException(status_code=503, detail="ComfyUI 未运行，请先启动 ComfyUI")
 
-    task_folder = OUTPUT_DIR / "scene_hdr"
+    task_folder = _output_dir() / "scene_hdr"
     source_image_url = _to_full_url(request.image)
 
     try:

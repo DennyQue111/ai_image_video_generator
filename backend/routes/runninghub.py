@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from services.runninghub_client import get_runninghub_client
+from services.auth_store import REQUEST_USER, get_runninghub_task_user, save_runninghub_task, user_cache_root
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -37,6 +38,10 @@ async def submit_runninghub_pika(request: RunningHubPikaRequest):
             duration_seconds=request.duration,
             fps=request.fps,
         )
+        task_id = str(result.get("taskId") or result.get("task_id") or "").strip()
+        if not task_id:
+            raise RuntimeError("RunningHub 返回结果中没有 taskId，无法关联当前账号")
+        save_runninghub_task(task_id, user_cache_root().name)
         return {"success": True, **result}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -50,6 +55,9 @@ async def submit_runninghub_pika(request: RunningHubPikaRequest):
 @router.get("/api/runninghub/tasks/{task_id}")
 async def get_runninghub_task(task_id: str):
     """Query a RunningHub task and locally cache its MP4 when it completes."""
+    owner = get_runninghub_task_user(task_id)
+    if not owner or owner["id"] != user_cache_root().name:
+        raise HTTPException(status_code=404, detail="RunningHub 任务不存在")
     try:
         result = await get_runninghub_client().query_task(task_id)
         return result
@@ -73,6 +81,10 @@ async def runninghub_webhook(request: Request):
         task_id = str(payload.get("taskId") or "").strip()
         if not task_id:
             raise HTTPException(status_code=400, detail="RunningHub webhook 缺少 taskId")
+        owner = get_runninghub_task_user(task_id)
+        if not owner:
+            raise HTTPException(status_code=404, detail="未找到 webhook 对应的任务")
+        context_token = REQUEST_USER.set(owner)
         status = str(payload.get("status") or "").upper()
         results = payload.get("results") or []
         if status == "SUCCESS" and results:
@@ -89,3 +101,6 @@ async def runninghub_webhook(request: Request):
     except Exception as exc:
         logger.exception("RunningHub webhook processing failed")
         raise HTTPException(status_code=500, detail=f"RunningHub webhook 处理失败: {exc}") from exc
+    finally:
+        if "context_token" in locals():
+            REQUEST_USER.reset(context_token)

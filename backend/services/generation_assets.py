@@ -7,6 +7,7 @@ from pathlib import Path
 import requests
 
 from constants import PROJECT_FILE_PATH, resolve_cache_path
+from services.auth_store import resolve_owned_cache_path
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +30,7 @@ def _resolve_image_data(url: str):
     logger.info("[API] Resolving image data from %s", raw_url)
     if "/static/projects/" in raw_url:
         relative = raw_url.split("/static/projects/", 1)[1]
-        local_path = resolve_cache_path(relative)
+        local_path = resolve_owned_cache_path(relative)
         if not local_path.exists():
             logger.error("[API] Local image not found: %s", local_path)
             raise FileNotFoundError(f"图片文件不存在: {local_path}")

@@ -83,6 +83,46 @@ ai_image_video_generator/
 - 使用 Gemini 时的 Google AI Studio API Key
 - 使用镜头提示词辅助功能时，本地可用的 Ollama / Qwen3-VL 配置
 
+## 登录、用户与外部 API
+
+应用 API 需要登录会话。第一次启动前，在 `backend/.env` 设置以下配置；管理员只会在认证数据库为空时创建：
+
+```env
+APP_DATA_DIR=D:\AIAppData\ai_image_video_generator
+APP_ADMIN_USERNAME=admin
+APP_ADMIN_PASSWORD=替换为至少12位的唯一强密码
+```
+
+`APP_DATA_DIR` 是 SQLite 账号数据库所在目录，建议放在仓库之外并定期备份。启动后使用配置的管理员账号登录；新用户也可以从登录页自助注册，注册后会自动登录并创建独立的 `freeCanvas`、`shotBreakdown`、`editPanel` 目录。管理员还可在“账号 / API Key”菜单创建普通账号，并逐个开关自由画布、镜头表和剪辑台权限。每个账号的项目、上传文件、生成结果和剪辑导出保存在 `caches/users/<user_id>/` 下；旧的共享 JSON 和素材仅管理员可访问。
+
+登录后的本机浏览器请求使用 HttpOnly 会话 Cookie，不需要 API Key。API Key 供外部程序调用 Flux.2 文生图和图生图接口；在“账号 / API Key”菜单创建，每个 Key 每日最多 30 次，外部生成任务同一时间只允许运行一个。Key 只在创建时显示一次，数据库仅保存哈希；泄露后可在菜单中撤销。
+
+示例：
+
+```http
+POST https://api.dennyqueaivideo.com/api/v1/images
+Authorization: Bearer aiv_你的API_KEY
+Content-Type: application/json
+```
+
+```json
+{"prompt":"a cinematic mountain village at dawn","width":1024,"height":1024,"steps":20,"seed":-1}
+```
+
+该外部接口固定使用本地 ComfyUI Flux.2 工作流，生成仍占用运行后端电脑的 GPU；后端或 ComfyUI 未运行时无法生成。前端网页登录仍走 `app.dennyqueaivideo.com`，本机应用调用不要求 API Key。
+
+Flux.2 图生图接口使用 multipart 上传 1 到 9 张 PNG/JPEG/WebP 图片：
+
+```powershell
+curl.exe -X POST "https://api.dennyqueaivideo.com/api/v1/images/edits" `
+  -H "Authorization: Bearer aiv_你的API_KEY" `
+  -F "prompt=保留主体，改成电影感的黄昏光线" `
+  -F "width=1024" -F "height=1024" -F "steps=20" -F "guidance=4" -F "seed=1" `
+  -F "images=@参考图.png"
+```
+
+可重复 `-F "images=@文件路径"` 添加多张参考图；每张最多 20 MB，单次总大小最多 60 MB。生成使用本地 Flux.2 Klein 多图编辑工作流，结果保存到调用账号自己的素材目录。
+
 ## 快速开始
 
 ### 1. 配置后端
@@ -149,9 +189,9 @@ ipconfig
 
 ## 数据与输出
 
-- 生成素材保存在 `caches/generation/exports/`，上传素材保存在对应功能页签的 `uploads/` 子目录。
-- 自由画布项目保存在 `caches/freeCanvas/jsons/`，镜头表和 Concepts 保存在 `caches/shotBreakdown/jsons/`。
-- 剪辑台项目、上传素材与导出文件分别保存在 `caches/editPanel/jsons/`、`caches/editPanel/uploads/` 和 `caches/editPanel/exports/`。
+- 用户数据保存在 `caches/users/<user_id>/` 下，按自由画布、镜头表、剪辑台与生成结果分目录。
+- 旧版共享数据保留在 `caches/freeCanvas/`、`caches/shotBreakdown/`、`caches/editPanel/` 等目录，仅管理员可以访问。
+- SQLite 账号数据库保存在 `APP_DATA_DIR` 指定的位置，不要提交到 Git；应与项目缓存一并纳入备份计划。
 - 这些都是工作数据；清理前请备份需要保留的素材和 JSON。
 
 ## 常见问题

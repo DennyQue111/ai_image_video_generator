@@ -4,7 +4,7 @@ import logging
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from constants import resolve_cache_path
+from services.auth_store import resolve_owned_cache_path
 from routes.shot_breakdown import get_project_shot
 from services.face_detection import locate_chin_y
 from services.llm_vision_service import LLMVisionService
@@ -43,7 +43,7 @@ async def generate_video_prompt(request: VideoPromptRequest):
         raise HTTPException(status_code=400, detail="请上传图片（仅支持本地上传的图片）")
 
     relative = raw_url.split("/static/projects/", 1)[1]
-    image_path = resolve_cache_path(relative)
+    image_path = resolve_owned_cache_path(relative)
     if not image_path.exists():
         raise HTTPException(status_code=404, detail=f"图片文件不存在: {image_path}")
 
@@ -77,7 +77,7 @@ async def generate_shot_video_prompt(request: ShotVideoPromptRequest):
         raw_url = url.split("?")[0]
         if not raw_url.startswith("/static/projects/"):
             raise HTTPException(status_code=400, detail="参考图必须是当前项目中的本地图片")
-        path = resolve_cache_path(raw_url.removeprefix("/static/projects/"))
+        path = resolve_owned_cache_path(raw_url.removeprefix("/static/projects/"))
         if not path.exists():
             raise HTTPException(status_code=404, detail=f"参考图不存在: {path.name}")
         image_paths.append(str(path))
@@ -111,7 +111,7 @@ async def model_view_prompt(request: ModelViewPromptRequest):
     if "/static/projects/" not in raw_url:
         raise HTTPException(status_code=400, detail="请上传图片（仅支持本地上传的图片）")
     relative = raw_url.split("/static/projects/", 1)[1]
-    image_path = resolve_cache_path(relative)
+    image_path = resolve_owned_cache_path(relative)
     if not image_path.exists():
         raise HTTPException(status_code=404, detail=f"图片文件不存在: {image_path}")
     llm_service = LLMVisionService()
@@ -132,7 +132,7 @@ async def concept_head_crop(request: ConceptHeadCropRequest):
     if "/static/projects/" not in raw_url:
         raise HTTPException(status_code=400, detail="仅支持应用内已保存的图片")
     relative = raw_url.split("/static/projects/", 1)[1]
-    image_path = resolve_cache_path(relative)
+    image_path = resolve_owned_cache_path(relative)
     if not image_path.exists():
         raise HTTPException(status_code=404, detail=f"图片文件不存在: {image_path}")
     try:

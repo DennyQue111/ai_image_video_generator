@@ -14,6 +14,7 @@ from typing import Optional, Dict, Any, List
 
 from dependencies import style_config
 from constants import PROJECT_FILE_PATH, resolve_cache_path
+from services.auth_store import resolve_owned_cache_path
 
 logger = logging.getLogger(__name__)
 
@@ -1202,11 +1203,7 @@ class ComfyUIClient:
         image_data = None
         if "/static/projects/" in image_url:
             relative_path = image_url.split("/static/projects/", 1)[1].split("?", 1)[0]
-            local_path = resolve_cache_path(relative_path)
-            try:
-                local_path.relative_to(Path(PROJECT_FILE_PATH).resolve())
-            except ValueError as exc:
-                raise ValueError(f"Reference image path is outside the cache: {relative_path}") from exc
+            local_path = resolve_owned_cache_path(relative_path)
             if not local_path.is_file():
                 raise FileNotFoundError(f"Reference image not found in cache: {local_path}")
             image_data = local_path.read_bytes()

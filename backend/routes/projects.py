@@ -5,9 +5,10 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from constants import PROJECT_FILE_PATH
+from services.auth_store import current_user
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -22,8 +23,14 @@ def _safe_name(name: str) -> str:
     return re.sub(r"[\\/:*?\"<>|]", "_", name).strip() or "untitled"
 
 
-def _path(name: str) -> Path:
-    return FREE_CANVAS_DIR / f"{_safe_name(name)}.json"
+def _user_dir(user_id: str, feature: str) -> Path:
+    path = Path(PROJECT_FILE_PATH) / "users" / user_id / feature / "jsons"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _path(name: str, user_id: str) -> Path:
+    return _user_dir(user_id, "freeCanvas") / f"{_safe_name(name)}.json"
 
 
 class SaveProjectRequest(BaseModel):
@@ -40,14 +47,17 @@ class SaveEditingProjectRequest(BaseModel):
     timebase: str = "seconds"
 
 
-def _editing_path(name: str) -> Path:
-    return EDITING_STUDIO_DIR / f"{_safe_name(name)}.json"
+def _editing_path(name: str, user_id: str) -> Path:
+    return _user_dir(user_id, "editPanel") / f"{_safe_name(name)}.json"
 
 
 @router.get("/api/editing-projects")
-async def list_editing_projects():
+async def list_editing_projects(user=Depends(current_user)):
     projects = []
-    for file in sorted(EDITING_STUDIO_DIR.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+    user_dir = _user_dir(user["id"], "editPanel")
+    files = list(user_dir.glob("*.json"))
+    if user["role"] == "admin": files += list(EDITING_STUDIO_DIR.glob("*.json"))
+    for file in sorted(set(files), key=lambda p: p.stat().st_mtime, reverse=True):
         stat = file.stat()
         projects.append({"name": file.stem, "filename": file.name, "size": stat.st_size,
                          "updated_at": datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S")})
@@ -55,17 +65,18 @@ async def list_editing_projects():
 
 
 @router.post("/api/editing-projects/save")
-async def save_editing_project(request: SaveEditingProjectRequest):
+async def save_editing_project(request: SaveEditingProjectRequest, user=Depends(current_user)):
     name = _safe_name(request.name)
     data = {"name": name, "version": 2 if request.timebase == "frames" else 1, "timebase": request.timebase, "saved_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "clips": request.clips, "tracks": request.tracks, "frame_rate": request.frame_rate}
-    _editing_path(name).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    _editing_path(name, user["id"]).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     return {"success": True, "name": name, "filename": f"{name}.json", "updated_at": data["saved_at"]}
 
 
 @router.get("/api/editing-projects/{name}")
-async def load_editing_project(name: str):
-    path = _editing_path(name)
+async def load_editing_project(name: str, user=Depends(current_user)):
+    path = _editing_path(name, user["id"])
+    if not path.exists() and user["role"] == "admin": path = EDITING_STUDIO_DIR / f"{_safe_name(name)}.json"
     if not path.exists():
         raise HTTPException(status_code=404, detail=f"剪辑台项目不存在: {name}")
     try:
@@ -75,8 +86,9 @@ async def load_editing_project(name: str):
 
 
 @router.delete("/api/editing-projects/{name}")
-async def delete_editing_project(name: str):
-    path = _editing_path(name)
+async def delete_editing_project(name: str, user=Depends(current_user)):
+    path = _editing_path(name, user["id"])
+    if not path.exists() and user["role"] == "admin": path = EDITING_STUDIO_DIR / f"{_safe_name(name)}.json"
     if not path.exists():
         raise HTTPException(status_code=404, detail=f"剪辑台项目不存在: {name}")
     path.unlink()
@@ -84,9 +96,12 @@ async def delete_editing_project(name: str):
 
 
 @router.get("/api/projects")
-async def list_projects():
+async def list_projects(user=Depends(current_user)):
     projects = []
-    for file in sorted(FREE_CANVAS_DIR.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+    user_dir = _user_dir(user["id"], "freeCanvas")
+    files = list(user_dir.glob("*.json"))
+    if user["role"] == "admin": files += list(FREE_CANVAS_DIR.glob("*.json"))
+    for file in sorted(set(files), key=lambda p: p.stat().st_mtime, reverse=True):
         stat = file.stat()
         projects.append({"name": file.stem, "filename": file.name, "size": stat.st_size,
                          "updated_at": datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S")})
@@ -94,17 +109,18 @@ async def list_projects():
 
 
 @router.post("/api/projects/save")
-async def save_project(request: SaveProjectRequest):
+async def save_project(request: SaveProjectRequest, user=Depends(current_user)):
     name = _safe_name(request.name)
     data = {"name": name, "version": 1, "saved_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "nodes": request.nodes, "edges": request.edges}
-    _path(name).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    _path(name, user["id"]).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     return {"success": True, "name": name, "filename": f"{name}.json", "updated_at": data["saved_at"]}
 
 
 @router.get("/api/projects/{name}")
-async def load_project(name: str):
-    path = _path(name)
+async def load_project(name: str, user=Depends(current_user)):
+    path = _path(name, user["id"])
+    if not path.exists() and user["role"] == "admin": path = FREE_CANVAS_DIR / f"{_safe_name(name)}.json"
     if not path.exists():
         raise HTTPException(status_code=404, detail=f"自由画布项目不存在: {name}")
     try:
@@ -114,8 +130,9 @@ async def load_project(name: str):
 
 
 @router.delete("/api/projects/{name}")
-async def delete_project(name: str):
-    path = _path(name)
+async def delete_project(name: str, user=Depends(current_user)):
+    path = _path(name, user["id"])
+    if not path.exists() and user["role"] == "admin": path = FREE_CANVAS_DIR / f"{_safe_name(name)}.json"
     if not path.exists():
         raise HTTPException(status_code=404, detail=f"自由画布项目不存在: {name}")
     path.unlink()

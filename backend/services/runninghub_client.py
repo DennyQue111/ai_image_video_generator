@@ -10,6 +10,7 @@ from urllib.parse import urlencode
 import requests
 
 from constants import PROJECT_FILE_PATH
+from services.auth_store import user_cache_root
 from services.generation_assets import _resolve_image_data
 
 logger = logging.getLogger(__name__)
@@ -141,7 +142,7 @@ class RunningHubClient:
 
     @staticmethod
     def _save_video_results(task_id: str, results: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        output_dir = Path(PROJECT_FILE_PATH) / "generation" / "exports" / "image_to_video" / "runninghub"
+        output_dir = user_cache_root() / "generation" / "exports" / "image_to_video" / "runninghub"
         output_dir.mkdir(parents=True, exist_ok=True)
         saved: list[dict[str, Any]] = []
         for index, result in enumerate(results):

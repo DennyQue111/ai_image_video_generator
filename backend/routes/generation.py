@@ -17,13 +17,16 @@ from services.comfyui_client import get_comfyui_client
 from services.google_ai_client import GoogleAIClient
 from services.style_config import StyleConfig
 from services.generation_assets import _resolve_image_data, _save_comfyui_image, _to_full_url
+from services.auth_store import user_cache_root
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 style_config = StyleConfig()
 
-OUTPUT_DIR = Path(PROJECT_FILE_PATH) / "generation" / "exports"
-OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+def _output_dir():
+    path = user_cache_root() / "generation" / "exports"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
 
 # ============ 请求模型 ============
 
@@ -198,7 +201,7 @@ async def yolo_split(request: YoloSplitRequest):
         background = rgba.copy()
         foreground[:, :, 3] = mask
         background[:, :, 3] = 255 - mask
-        task_folder = OUTPUT_DIR / "yolo_split"
+        task_folder = _output_dir() / "yolo_split"
         task_folder.mkdir(parents=True, exist_ok=True)
         result_items = []
         for label, pixels in (("foreground", foreground), ("background", background)):
@@ -229,7 +232,7 @@ async def text_to_image(request: TextToImageRequest):
         raise HTTPException(status_code=400, detail="prompt 不能为空")
 
     full_prompt = _apply_style(request.prompt, request.style)
-    task_folder = OUTPUT_DIR / "text_to_image"
+    task_folder = _output_dir() / "text_to_image"
     logger.info("[API] text-to-image prompt after style: %s", full_prompt[:200])
 
     if request.model.startswith("comfyui"):
@@ -357,7 +360,7 @@ async def image_to_image(request: ImageToImageRequest):
         logger.warning("[API] image-to-image no reference images")
         raise HTTPException(status_code=400, detail="至少需要一张参考图片")
 
-    task_folder = OUTPUT_DIR / "image_to_image"
+    task_folder = _output_dir() / "image_to_image"
 
     if request.model.startswith("comfyui"):
         comfyui = get_comfyui_client()
@@ -506,7 +509,7 @@ async def generate_camera_angle(request: CameraAngleRequest):
         comfyui_url = comfyui.get_image_url(
             image["filename"], image.get("subfolder", ""), image.get("type", "output")
         )
-        saved = _save_comfyui_image(comfyui_url, OUTPUT_DIR / "camera_angle", "camera")
+        saved = _save_comfyui_image(comfyui_url, _output_dir() / "camera_angle", "camera")
         return {"success": True, "images": [saved], "prompt": camera_prompt, "camera": snapped}
     except HTTPException:
         raise
@@ -540,7 +543,7 @@ async def image_to_video(request: ImageToVideoRequest):
         logger.error("[API] ComfyUI not running")
         raise HTTPException(status_code=503, detail="ComfyUI 未运行，请先启动 ComfyUI")
 
-    task_folder = OUTPUT_DIR / "image_to_video"
+    task_folder = _output_dir() / "image_to_video"
 
     try:
         if request.model == "comfyui-minimax":

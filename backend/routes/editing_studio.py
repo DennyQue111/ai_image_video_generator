@@ -12,17 +12,18 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from constants import PROJECT_FILE_PATH, resolve_cache_path
+from services.auth_store import REQUEST_USER, resolve_owned_cache_path, user_cache_root
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
-EDITING_EXPORT_DIR = Path(PROJECT_FILE_PATH) / "editPanel" / "exports"
-EDITING_EXPORT_DIR.mkdir(parents=True, exist_ok=True)
-EDITING_VIDEO_EXPORT_DIR = EDITING_EXPORT_DIR / "video"
-EDITING_AUDIO_EXPORT_DIR = EDITING_EXPORT_DIR / "audio"
-EDITING_VIDEO_EXPORT_DIR.mkdir(parents=True, exist_ok=True)
-EDITING_AUDIO_EXPORT_DIR.mkdir(parents=True, exist_ok=True)
 _EDITING_EXPORTS = {}
 _TIMELINE_FLOAT_EPSILON = 1e-9
+
+
+def _editing_export_dir():
+    path = user_cache_root() / "editPanel" / "exports"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 class EditingExportRequest(BaseModel):
@@ -39,7 +40,8 @@ class EditingExportRequest(BaseModel):
 
 def _run_editing_export(export_id: str, request_data: dict):
     state = _EDITING_EXPORTS[export_id]
-    work_dir = EDITING_EXPORT_DIR / export_id
+    export_root = Path(request_data["_export_root"])
+    work_dir = export_root / export_id
     work_dir.mkdir(parents=True, exist_ok=True)
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
@@ -67,7 +69,7 @@ def _run_editing_export(export_id: str, request_data: dict):
         if resolution == "source" and mode == "video":
             for clip in clips:
                 if clip.get("type") not in {"video", "image"}: continue
-                candidate = resolve_cache_path(str(clip.get("assetId") or ""))
+                candidate = resolve_owned_cache_path(str(clip.get("assetId") or ""), request_data.get("_owner_id"), is_admin=request_data.get("_owner_role") == "admin")
                 probe = shutil.which("ffprobe")
                 if not probe or not candidate.is_file(): continue
                 probe_result = subprocess.run([probe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "json", str(candidate)], capture_output=True, text=True, timeout=15)
@@ -98,11 +100,7 @@ def _run_editing_export(export_id: str, request_data: dict):
                 # Snap tiny positive residue so adjacent clips stay adjacent.
                 start = cursor
             asset_id = str(clip.get("assetId") or "")
-            source = resolve_cache_path(asset_id)
-            try:
-                source.relative_to(Path(PROJECT_FILE_PATH).resolve())
-            except ValueError as exc:
-                raise ValueError("片段素材路径无效") from exc
+            source = resolve_owned_cache_path(asset_id, request_data.get("_owner_id"), is_admin=request_data.get("_owner_role") == "admin")
             if not source.is_file():
                 raise ValueError(f"找不到素材：{clip.get('name', asset_id)}")
             input_index = sum(1 for token in inputs if token == "-i")
@@ -137,7 +135,7 @@ def _run_editing_export(export_id: str, request_data: dict):
                 audio_segments.append(f"[a{index}]")
             cursor = start + duration
         ext = request_data.get("format", "mp4")
-        export_dir = EDITING_AUDIO_EXPORT_DIR if mode == "audio" else EDITING_VIDEO_EXPORT_DIR
+        export_dir = export_root / ("audio" if mode == "audio" else "video")
         output = export_dir / f"{export_id}.{ext}"
         if mode == "audio":
             if not audio_segments:
@@ -183,7 +181,7 @@ async def upload_editing_media(file: UploadFile = File(...)):
     if ext not in supported:
         raise HTTPException(status_code=400, detail="仅支持 PNG、JPG、WEBP、MP4、WEBM、MOV 或 MKV 文件")
     media_kind = "video" if ext in {".mp4", ".webm", ".mov", ".mkv"} else "image"
-    upload_dir = Path(PROJECT_FILE_PATH) / "editPanel" / "uploads" / media_kind
+    upload_dir = user_cache_root() / "editPanel" / "uploads" / media_kind
     upload_dir.mkdir(parents=True, exist_ok=True)
     filename = f"editing_{uuid.uuid4().hex[:12]}{ext}"
     save_path = upload_dir / filename
@@ -204,7 +202,7 @@ async def upload_editing_media(file: UploadFile = File(...)):
 @router.get("/api/editing-media/frame-rate")
 async def get_editing_media_frame_rate(asset_id: str):
     """Read a video asset's source frame rate with ffprobe when available."""
-    output_root = (Path(PROJECT_FILE_PATH) / "editPanel" / "uploads").resolve()
+    output_root = (user_cache_root() / "editPanel" / "uploads").resolve()
     media_path = resolve_cache_path(asset_id)
     try:
         media_path.relative_to(output_root)
@@ -243,15 +241,21 @@ async def create_editing_export(request: EditingExportRequest, background_tasks:
     if not request.clips:
         raise HTTPException(status_code=400, detail="时间线上没有可导出的片段")
     export_id = uuid.uuid4().hex
-    _EDITING_EXPORTS[export_id] = {"status": "queued", "progress": 0, "error": None}
-    background_tasks.add_task(_run_editing_export, export_id, request.model_dump() if hasattr(request, "model_dump") else request.dict())
+    export_root = _editing_export_dir()
+    user_id = user_cache_root().name
+    _EDITING_EXPORTS[export_id] = {"status": "queued", "progress": 0, "error": None, "user_id": user_id}
+    request_data = request.model_dump() if hasattr(request, "model_dump") else request.dict()
+    request_data["_export_root"] = str(export_root)
+    request_data["_owner_id"] = user_id
+    request_data["_owner_role"] = (REQUEST_USER.get() or {}).get("role", "user")
+    background_tasks.add_task(_run_editing_export, export_id, request_data)
     return {"success": True, "export_id": export_id}
 
 
 @router.get("/api/editing-exports/{export_id}")
 async def get_editing_export(export_id: str):
     state = _EDITING_EXPORTS.get(export_id)
-    if not state:
+    if not state or state.get("user_id") != user_cache_root().name:
         raise HTTPException(status_code=404, detail="导出任务不存在")
     return {key: value for key, value in state.items() if key != "path"}
 
@@ -259,11 +263,11 @@ async def get_editing_export(export_id: str):
 @router.get("/api/editing-exports/{export_id}/download")
 async def download_editing_export(export_id: str):
     state = _EDITING_EXPORTS.get(export_id)
-    if not state or state.get("status") != "completed":
+    if not state or state.get("user_id") != user_cache_root().name or state.get("status") != "completed":
         raise HTTPException(status_code=404, detail="导出文件尚未完成")
     path = Path(state.get("path", "")).resolve()
     try:
-        path.relative_to(EDITING_EXPORT_DIR.resolve())
+        path.relative_to(_editing_export_dir().resolve())
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="导出文件路径无效") from exc
     if not path.is_file():
@@ -294,7 +298,7 @@ async def download_editing_export(export_id: str):
 async def list_generated_media():
     """List generated image/video assets for the editing studio media bin."""
     supported = {".mp4", ".webm", ".mov", ".mkv", ".png", ".jpg", ".jpeg", ".webp"}
-    media_roots = [Path(PROJECT_FILE_PATH) / "editPanel" / "uploads"]
+    media_roots = [user_cache_root() / "editPanel" / "uploads"]
     assets = []
     for media_root in media_roots:
         if not media_root.exists():

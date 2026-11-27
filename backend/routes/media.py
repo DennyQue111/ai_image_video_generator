@@ -11,6 +11,7 @@ from fastapi import APIRouter, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
 from constants import PROJECT_FILE_PATH, resolve_cache_path
+from services.auth_store import REQUEST_USER, resolve_owned_cache_path, user_cache_root
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -26,7 +27,7 @@ async def upload_image(file: UploadFile = File(...)):
     """上传图片到临时目录，返回可访问的 URL"""
     logger.info("[API] /api/upload-image called, filename=%s", file.filename)
     try:
-        upload_dir = Path(PROJECT_FILE_PATH) / "generation" / "uploads" / "image"
+        upload_dir = user_cache_root() / "generation" / "uploads" / "image"
         upload_dir.mkdir(parents=True, exist_ok=True)
 
         ext = (file.filename or "png").rsplit(".", 1)[-1].lower()
@@ -57,7 +58,7 @@ async def upload_model(file: UploadFile = File(...)):
     if ext not in {"glb", "gltf", "obj", "fbx", "stl"}:
         raise HTTPException(status_code=400, detail="仅支持 .glb、.gltf、.obj、.fbx、.stl 模型文件；推荐使用单文件 .glb")
     try:
-        upload_dir = Path(PROJECT_FILE_PATH) / "freeCanvas" / "uploads" / "model"
+        upload_dir = user_cache_root() / "freeCanvas" / "uploads" / "model"
         upload_dir.mkdir(parents=True, exist_ok=True)
         filename = f"model_{uuid.uuid4().hex[:8]}.{ext}"
         save_path = upload_dir / filename
@@ -88,7 +89,7 @@ async def open_in_folder(request: OpenFolderRequest):
         raise HTTPException(status_code=400, detail="仅支持本地上传的文件")
 
     relative = raw_url.split("/static/projects/", 1)[1]
-    file_path = resolve_cache_path(relative)
+    file_path = resolve_owned_cache_path(relative)
     if not file_path.exists():
         raise HTTPException(status_code=404, detail=f"文件不存在: {file_path}")
 
@@ -113,7 +114,11 @@ def _collect_referenced_rel_paths() -> set:
     匹配 JSON 文本里所有 /static/projects/xxx 形式的字符串，提取 xxx 部分。
     """
     referenced = set()
-    for d in _REF_JSON_DIRS:
+    user_dirs = [user_cache_root() / "freeCanvas" / "jsons", user_cache_root() / "shotBreakdown" / "jsons",
+                 user_cache_root() / "shotBreakdown" / "jsons" / "concepts"]
+    if (REQUEST_USER.get() or {}).get("role") == "admin":
+        user_dirs.extend(_REF_JSON_DIRS)
+    for d in user_dirs:
         if not d.exists():
             continue
         for json_path in d.glob("*.json"):
@@ -137,7 +142,7 @@ async def cleanup_uploads():
     只清理 generation/uploads/ 子目录，不影响生成结果目录。
     返回删除的文件数和释放的空间。
     """
-    upload_dir = Path(PROJECT_FILE_PATH) / "generation" / "uploads" / "image"
+    upload_dir = user_cache_root() / "generation" / "uploads" / "image"
     if not upload_dir.exists():
         return {"success": True, "deleted": 0, "freed_bytes": 0, "message": "uploads 目录不存在"}
 
@@ -176,7 +181,7 @@ async def cleanup_uploads():
 @router.get("/api/uploads/orphans")
 async def list_orphans():
     """列出 uploads 目录中未被引用的孤立文件（不删除，仅预览）。"""
-    upload_dir = Path(PROJECT_FILE_PATH) / "generation" / "uploads" / "image"
+    upload_dir = user_cache_root() / "generation" / "uploads" / "image"
     if not upload_dir.exists():
         return {"success": True, "orphans": [], "total_size_bytes": 0}
 
