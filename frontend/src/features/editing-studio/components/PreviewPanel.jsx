@@ -46,7 +46,15 @@ export default function PreviewPanel({ activeInfo, clips = [], videoRef, playhea
       }
       activeAudioIds.add(clip.id)
       const sourceTime = (Number(clip.start) || 0) + offset
-      const targetTime = Math.min(sourceTime, Math.max(0, (audio.duration || sourceTime) - 0.03))
+      // Don't seek or start an element before it knows its media duration. In
+      // particular, clamping an out-of-range source time to duration - 0.03
+      // can leave it repeatedly playing the final silent audio frame.
+      if (audio.readyState < 1) continue
+      if (Number.isFinite(audio.duration) && sourceTime >= audio.duration - 0.03) {
+        audio.pause()
+        continue
+      }
+      const targetTime = sourceTime
       const seekThreshold = playing ? 0.35 : 0.015
       if (Number.isFinite(targetTime) && Math.abs(audio.currentTime - targetTime) > seekThreshold) audio.currentTime = targetTime
       // `playhead` advances 25 times per second. Avoid issuing another play()
@@ -74,7 +82,7 @@ export default function PreviewPanel({ activeInfo, clips = [], videoRef, playhea
         <div className="edit-preview-pane"><div className="edit-preview-pane-title">时间线预览<span className="edit-preview-timecode">{formatTimecode(playhead, timelineFrameRate)} / {formatTimecode(totalDuration, timelineFrameRate)}</span></div><div className="edit-preview-stage">{renderClip(activeInfo?.clip, true)}</div></div>
       </div>
       <div className="edit-timeline-audio-players" aria-hidden="true">
-        {clips.filter((clip) => clip.type === 'audio').map((clip) => <audio key={clip.id} ref={getAudioRef(clip.id)} src={clip.src} preload="auto" />)}
+        {clips.filter((clip) => clip.type === 'audio').map((clip) => <audio key={clip.id} ref={getAudioRef(clip.id)} src={clip.src} preload="metadata" />)}
       </div>
       <div className="edit-transport">
         <button className="edit-play-button" onClick={onTogglePlayback}>{playing ? <Pause size={17} /> : <Play size={17} />}{playing ? '暂停' : '播放'}</button>

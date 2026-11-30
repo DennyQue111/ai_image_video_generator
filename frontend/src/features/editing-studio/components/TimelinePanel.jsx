@@ -108,10 +108,15 @@ export default function TimelinePanel({ clips, tracks, selectedId, selectedIds =
   const handleClipPointerDown = (event, clip) => {
     if (event.button !== 0) return
     if (event.shiftKey) { event.stopPropagation(); return }
-    const edge = selectedId === clip.id ? event.target.closest('.timeline-trim-handle')?.dataset.edge : null
+    const clipBounds = event.currentTarget.getBoundingClientRect()
+    const edgeHandle = event.target.closest('.timeline-trim-handle')?.dataset.edge
+    const edge = edgeHandle || (event.clientX - clipBounds.left <= 12
+      ? 'left'
+      : clipBounds.right - event.clientX <= 12 ? 'right' : null)
     if (edge) {
       event.preventDefault()
       event.stopPropagation()
+      if (selectedId !== clip.id) onSelectClip(clip.id)
       trimDrag.current = { pointerId: event.pointerId, clipId: clip.id, edge, startX: event.clientX, delta: 0 }
       event.currentTarget.setPointerCapture(event.pointerId)
       return

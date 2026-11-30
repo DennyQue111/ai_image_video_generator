@@ -962,7 +962,7 @@ export default function FreeCanvas() {
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', overflow: 'hidden' }}>
+    <div className="free-canvas-page" style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', overflow: 'hidden' }}>
       <ProjectBar
         currentName={currentProject}
         onSave={handleSaveProject}
@@ -971,7 +971,7 @@ export default function FreeCanvas() {
         onDelete={handleNewProject}
       />
 
-      <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
+      <div className="canvas-main-layout" style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
       {/* 左侧工具栏 */}
       <Toolbar
         onAddModel={handleModelUpload}

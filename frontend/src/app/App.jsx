@@ -36,7 +36,7 @@ function Login({ onLogin }) {
     finally { setBusy(false) }
   }
   return <main style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', background: '#0f172a', color: '#f8fafc' }}>
-    <form onSubmit={submit} style={{ width: 360, padding: 28, display: 'grid', gap: 14, background: '#1e293b', border: '1px solid #475569', borderRadius: 12 }}>
+    <form className="app-login-card" onSubmit={submit} style={{ width: 360, padding: 28, display: 'grid', gap: 14, background: '#1e293b', border: '1px solid #475569', borderRadius: 12 }}>
       <h2 style={{ margin: 0 }}>{registering ? '注册账号' : '登录 AI 图片视频生成器'}</h2>
       <input required minLength={registering ? 3 : 1} maxLength={64} autoComplete="username" placeholder="用户名" value={username} onChange={(e) => setUsername(e.target.value)} />
       <input required minLength={registering ? 8 : 1} maxLength={256} type="password" autoComplete={registering ? 'new-password' : 'current-password'} placeholder={registering ? '密码（至少8位）' : '密码'} value={password} onChange={(e) => setPassword(e.target.value)} />
@@ -104,8 +104,8 @@ function TabNav({ user, onLogout, pagePermissions }) {
       {pagePermissions?.editing && <NavLink to="/editing" className={({ isActive }) => `app-tab ${isActive ? 'active' : ''}`}>
         剪辑台
       </NavLink>}
-      <div style={{ flex: 1 }} />
-      <span style={{ color: '#cbd5e1', fontSize: 12 }}>{user.username}{user.role === 'admin' ? ' · 管理员' : ''}</span>
+      <div className="app-tabnav-spacer" style={{ flex: 1 }} />
+      <span className="app-user-label" style={{ color: '#cbd5e1', fontSize: 12 }}>{user.username}{user.role === 'admin' ? ' · 管理员' : ''}</span>
       <button className="app-tab" onClick={() => { setNotice(''); setCreatedKey(''); setAccountOpen(true) }}>账号 / API Key</button>
       <button className="app-tab" onClick={onLogout}>退出</button>
       <div className="app-tab-title">AI 图片视频生成器</div>
@@ -147,7 +147,7 @@ function Layout() {
   if (checking) return <div style={{ height: '100vh', display: 'grid', placeItems: 'center', background: '#0f172a', color: '#94a3b8' }}>验证登录状态…</div>
   if (!user) return <Login onLogin={setUser} />
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', width: '100vw', height: '100vh', overflow: 'hidden' }}>
+    <div className="app-shell" style={{ display: 'flex', flexDirection: 'column', width: '100vw', height: '100vh', overflow: 'hidden' }}>
       <TabNav user={user} onLogout={logout} pagePermissions={pagePermissions} />
       <div style={{ flex: 1, overflow: 'hidden' }}>
         <Suspense fallback={<div style={{ height: '100%', display: 'grid', placeItems: 'center', color: '#94a3b8' }}>正在加载页面…</div>}>

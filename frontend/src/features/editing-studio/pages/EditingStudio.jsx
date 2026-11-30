@@ -30,6 +30,7 @@ function serializeClipsAsFrames(clips, projectFps) {
 export default function EditingStudio() {
   const timeline = useEditingTimeline()
   const [splitPreview, setSplitPreview] = useState(false)
+  const [mobilePanel, setMobilePanel] = useState('preview')
   const [compactClips, setCompactClips] = useState(false)
   const [libraryWidth, setLibraryWidth] = useState(260)
   const [propertiesWidth, setPropertiesWidth] = useState(260)
@@ -119,7 +120,12 @@ export default function EditingStudio() {
         </div>
       </header>
 
-      <section className="editing-workspace" style={{ '--library-width': `${libraryWidth}px`, '--properties-width': `${propertiesWidth}px` }}>
+      <nav className="editing-mobile-tabs" aria-label="剪辑台面板">
+        <button className={mobilePanel === 'library' ? 'active' : ''} onClick={() => setMobilePanel('library')}>素材库</button>
+        <button className={mobilePanel === 'preview' ? 'active' : ''} onClick={() => setMobilePanel('preview')}>预览</button>
+        <button className={mobilePanel === 'properties' ? 'active' : ''} onClick={() => setMobilePanel('properties')}>片段属性</button>
+      </nav>
+      <section className="editing-workspace" data-mobile-panel={mobilePanel} style={{ '--library-width': `${libraryWidth}px`, '--properties-width': `${propertiesWidth}px` }}>
         <MediaLibraryPanel assets={library} error={libraryError} onRefresh={loadLibrary} onAddAsset={addAsset} onImportFiles={addLocalFiles} />
         <div className="edit-resize-handle edit-resize-horizontal" role="separator" aria-label="调整素材库宽度" onPointerDown={(event) => {
           event.currentTarget.setPointerCapture(event.pointerId)
