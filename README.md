@@ -88,12 +88,12 @@ ai_image_video_generator/
 应用 API 需要登录会话。第一次启动前，在 `backend/.env` 设置以下配置；管理员只会在认证数据库为空时创建：
 
 ```env
-APP_DATA_DIR=D:\AIAppData\ai_image_video_generator
+APP_DATA_DIR=E:\app_data\ai_image_video_generator
 APP_ADMIN_USERNAME=admin
 APP_ADMIN_PASSWORD=替换为至少12位的唯一强密码
 ```
 
-`APP_DATA_DIR` 是 SQLite 账号数据库所在目录，建议放在仓库之外并定期备份。启动后使用配置的管理员账号登录；新用户也可以从登录页自助注册，注册后会自动登录并创建独立的 `freeCanvas`、`shotBreakdown`、`editPanel` 目录。管理员还可在“账号 / API Key”菜单创建普通账号，并逐个开关自由画布、镜头表和剪辑台权限。每个账号的项目、上传文件、生成结果和剪辑导出保存在 `caches/users/<user_id>/` 下；旧的共享 JSON 和素材仅管理员可访问。
+`APP_DATA_DIR` 是应用数据根目录：SQLite 账号数据库、各账号的项目、上传文件、生成结果和剪辑导出都会存放在这里。默认建议放在仓库之外并定期备份。启动后使用配置的管理员账号登录；新用户也可以从登录页自助注册，注册后会自动登录并创建独立的 `freeCanvas`、`shotBreakdown`、`editPanel` 目录。管理员还可在“账号 / API Key”菜单创建普通账号，并逐个开关自由画布、镜头表和剪辑台权限。每个账号的数据位于 `users/<user_id>/`，旧的共享 JSON 和素材仅管理员可访问。
 
 登录后的本机浏览器请求使用 HttpOnly 会话 Cookie，不需要 API Key。API Key 供外部程序调用 Flux.2 文生图和图生图接口；在“账号 / API Key”菜单创建，每个 Key 每日最多 30 次，外部生成任务同一时间只允许运行一个。Key 只在创建时显示一次，数据库仅保存哈希；泄露后可在菜单中撤销。
 

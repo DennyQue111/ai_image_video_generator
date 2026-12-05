@@ -1,8 +1,11 @@
 from pathlib import Path
+import os
 from typing import Union
 
 BASE_DIR = Path(__file__).parent.parent
-CACHE_ROOT = BASE_DIR / "caches"
+APP_DATA_DIR = Path(os.getenv("APP_DATA_DIR", r"E:\app_data\ai_image_video_generator")).expanduser().resolve()
+CACHE_ROOT = APP_DATA_DIR
+CACHE_ROOT.mkdir(parents=True, exist_ok=True)
 PROJECT_FILE_PATH = str(CACHE_ROOT)
 OUTPUT_FILE_PATH = str(CACHE_ROOT / "generation" / "exports")
 

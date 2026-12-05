@@ -20,6 +20,29 @@ _EDITING_EXPORTS = {}
 _TIMELINE_FLOAT_EPSILON = 1e-9
 
 
+def _atempo_chain(speed: float) -> str:
+    """Build an FFmpeg atempo chain for the app's 0.25x–4x speed range."""
+    speed = max(0.25, min(4.0, float(speed)))
+    filters = []
+    while speed > 2.0:
+        filters.append("atempo=2.0")
+        speed /= 2.0
+    while speed < 0.5:
+        filters.append("atempo=0.5")
+        speed /= 0.5
+    filters.append(f"atempo={speed:.6f}")
+    return ",".join(filters)
+
+
+def _source_available_duration(clip: dict, source_start: float) -> float:
+    raw_duration = clip.get("sourceDuration")
+    try:
+        source_duration = float(raw_duration) if raw_duration is not None else float(clip.get("end", 0))
+    except (TypeError, ValueError):
+        source_duration = float(clip.get("end", 0))
+    return max(0.0, source_duration - source_start)
+
+
 def _editing_export_dir():
     path = user_cache_root() / "editPanel" / "exports"
     path.mkdir(parents=True, exist_ok=True)
@@ -81,6 +104,7 @@ def _run_editing_export(export_id: str, request_data: dict):
                     break
         for index, clip in enumerate(clips):
             duration = max(0.04, float(clip.get("end", 0)) - float(clip.get("start", 0)))
+            speed = max(0.25, min(4.0, float(clip.get("speed") or 1)))
             start = max(cursor, float(clip.get("timelineStart", cursor)))
             gap_duration = start - cursor
             # Frame-derived timeline positions can differ by a few floating-
@@ -113,11 +137,19 @@ def _run_editing_export(export_id: str, request_data: dict):
                 video_segments.append(f"[v{index}]")
             elif video_mode:
                 source_start = float(clip.get("start", 0))
-                filters.append(f"[{input_index}:v]trim=start={source_start}:duration={duration},scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p,setpts=PTS-STARTPTS[v{index}]")
+                source_available = _source_available_duration(clip, source_start)
+                source_read_duration = min(duration * speed, source_available)
+                if source_read_duration <= 0:
+                    raise ValueError(f"片段没有可播放的源视频内容：{clip.get('name', asset_id)}")
+                filters.append(f"[{input_index}:v]trim=start={source_start}:duration={source_read_duration},setpts=(PTS-STARTPTS)/{speed:.6f},scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p,tpad=stop_mode=clone:stop_duration={duration:.9f},trim=duration={duration:.9f},setpts=PTS-STARTPTS[v{index}]")
                 video_segments.append(f"[v{index}]")
             if mode == "audio" and clip.get("type") == "audio":
                 source_start = float(clip.get("start", 0))
-                filters.append(f"[{input_index}:a]atrim=start={source_start}:duration={duration},asetpts=PTS-STARTPTS[a{index}]")
+                source_available = _source_available_duration(clip, source_start)
+                source_read_duration = min(duration * speed, source_available)
+                if source_read_duration <= 0:
+                    raise ValueError(f"片段没有可播放的源音频内容：{clip.get('name', asset_id)}")
+                filters.append(f"[{input_index}:a]atrim=start={source_start}:duration={source_read_duration},asetpts=PTS-STARTPTS,{_atempo_chain(speed)},apad=pad_dur={duration:.9f},atrim=duration={duration:.9f},asetpts=PTS-STARTPTS[a{index}]")
                 audio_segments.append(f"[a{index}]")
             elif include_audio and clip.get("type") == "video":
                 probe = shutil.which("ffprobe")
@@ -126,7 +158,13 @@ def _run_editing_export(export_id: str, request_data: dict):
                     probe_result = subprocess.run([probe, "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=index", "-of", "csv=p=0", str(source)], capture_output=True, text=True, timeout=15)
                     has_audio = probe_result.returncode == 0 and bool(probe_result.stdout.strip())
                 if has_audio:
-                    filters.append(f"[{input_index}:a]atrim=start={float(clip.get('start', 0))}:duration={duration},asetpts=PTS-STARTPTS[a{index}]")
+                    source_start = float(clip.get("start", 0))
+                    source_available = _source_available_duration(clip, source_start)
+                    source_read_duration = min(duration * speed, source_available)
+                    if source_read_duration <= 0:
+                        filters.append(f"anullsrc=r=48000:cl=stereo:d={duration:.9f},asetpts=PTS-STARTPTS[a{index}]")
+                    else:
+                        filters.append(f"[{input_index}:a]atrim=start={source_start}:duration={source_read_duration},asetpts=PTS-STARTPTS,{_atempo_chain(speed)},apad=pad_dur={duration:.9f},atrim=duration={duration:.9f},asetpts=PTS-STARTPTS[a{index}]")
                 else:
                     filters.append(f"anullsrc=r=48000:cl=stereo:d={duration},asetpts=PTS-STARTPTS[a{index}]")
                 audio_segments.append(f"[a{index}]")
@@ -177,10 +215,16 @@ def _run_editing_export(export_id: str, request_data: dict):
 async def upload_editing_media(file: UploadFile = File(...)):
     """Store a user-imported image or video for persistent editing projects."""
     ext = Path(file.filename or "").suffix.lower()
-    supported = {".png", ".jpg", ".jpeg", ".webp", ".mp4", ".webm", ".mov", ".mkv"}
-    if ext not in supported:
-        raise HTTPException(status_code=400, detail="仅支持 PNG、JPG、WEBP、MP4、WEBM、MOV 或 MKV 文件")
-    media_kind = "video" if ext in {".mp4", ".webm", ".mov", ".mkv"} else "image"
+    video_extensions = {".mp4", ".webm", ".mov", ".mkv"}
+    image_extensions = {".png", ".jpg", ".jpeg", ".webp"}
+    audio_extensions = {".wav", ".mp3", ".flac", ".m4a", ".ogg"}
+    if ext not in video_extensions | image_extensions | audio_extensions:
+        raise HTTPException(status_code=400, detail="仅支持常见图片、视频或音频文件")
+    media_kind = (
+        "video" if ext in video_extensions else
+        "audio" if ext in audio_extensions else
+        "image"
+    )
     upload_dir = user_cache_root() / "editPanel" / "uploads" / media_kind
     upload_dir.mkdir(parents=True, exist_ok=True)
     filename = f"editing_{uuid.uuid4().hex[:12]}{ext}"
@@ -192,7 +236,7 @@ async def upload_editing_media(file: UploadFile = File(...)):
         return {"success": True, "filename": file.filename or filename,
                 "url": f"/static/projects/{relative_path.as_posix()}",
                 "asset_id": relative_path.as_posix(),
-                "type": "video" if ext in {".mp4", ".webm", ".mov", ".mkv"} else "image"}
+                "type": media_kind}
     except Exception as exc:
         save_path.unlink(missing_ok=True)
         logger.exception("[API] Editing media upload failed")

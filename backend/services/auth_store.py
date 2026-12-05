@@ -8,9 +8,9 @@ from contextvars import ContextVar
 from pathlib import Path
 
 from fastapi import HTTPException, Request
-from constants import CACHE_ROOT, resolve_cache_path
+from constants import APP_DATA_DIR, CACHE_ROOT, resolve_cache_path
 
-DB_PATH = Path(os.getenv("APP_DATA_DIR", Path.home() / ".ai_image_video_generator")) / "auth.sqlite3"
+DB_PATH = APP_DATA_DIR / "auth.sqlite3"
 SESSION_COOKIE = "aivideo_session"
 REQUEST_USER = ContextVar("request_user", default=None)
 

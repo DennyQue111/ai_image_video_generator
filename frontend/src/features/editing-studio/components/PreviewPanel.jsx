@@ -45,11 +45,13 @@ export default function PreviewPanel({ activeInfo, clips = [], videoRef, playhea
         continue
       }
       activeAudioIds.add(clip.id)
-      const sourceTime = (Number(clip.start) || 0) + offset
+      const speed = Number(clip.speed) > 0 ? Number(clip.speed) : 1
+      const sourceTime = (Number(clip.start) || 0) + offset * speed
       // Don't seek or start an element before it knows its media duration. In
       // particular, clamping an out-of-range source time to duration - 0.03
       // can leave it repeatedly playing the final silent audio frame.
       if (audio.readyState < 1) continue
+      audio.playbackRate = speed
       if (Number.isFinite(audio.duration) && sourceTime >= audio.duration - 0.03) {
         audio.pause()
         continue

@@ -1,17 +1,21 @@
-import { Film, Music2, Pause, Play, Shrink, Maximize2, Plus, Minus, SlidersHorizontal, AudioLines } from 'lucide-react'
+import { Film, Music2, Pause, Play, Shrink, Maximize2, Plus, Minus, SlidersHorizontal, AudioLines, ChevronRight } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { formatTime, formatTimecode } from '../utils/format'
 
 const MIN_PPS = 18
 const MAX_PPS = 180
 
-export default function TimelinePanel({ clips, tracks, selectedId, selectedIds = [], activeClipId, playhead, totalDuration, onSelectClip, onSelectClips, onClearSelection, onSetPlayhead, onMoveClip, onTrimClip, onSeparateAudio, onAddTrack, onRemoveTrack, playing, onTogglePlayback, compactClips, onToggleCompact, zoomPercent, onZoomChange, style, frameRate = 24, onNudgePlayhead, onNudgeClip }) {
+export default function TimelinePanel({ clips, tracks, selectedId, selectedIds = [], activeClipId, playhead, totalDuration, onSelectClip, onSelectClips, onClearSelection, onSetPlayhead, onMoveClip, onTrimClip, onSetClipSpeed, onSeparateAudio, onAddTrack, onRemoveTrack, playing, onTogglePlayback, compactClips, onToggleCompact, zoomPercent, onZoomChange, style, frameRate = 24, onNudgePlayhead, onNudgeClip }) {
   const scrubPointerId = useRef(null)
   const trackGesture = useRef(null)
   const clipDrag = useRef(null)
   const trimDrag = useRef(null)
+  const speedDrag = useRef(null)
   const suppressClick = useRef(null)
   const [dragPreview, setDragPreview] = useState(null)
+  const [speedDragPreview, setSpeedDragPreview] = useState(null)
+  const [speedBarClipId, setSpeedBarClipId] = useState(null)
+  const [contextMenu, setContextMenu] = useState(null)
   const [marquee, setMarquee] = useState(null)
   const scrollRef = useRef(null)
   const [viewportWidth, setViewportWidth] = useState(720)
@@ -22,7 +26,15 @@ export default function TimelinePanel({ clips, tracks, selectedId, selectedIds =
 
   useEffect(() => {
     const handleKeyDown = (event) => {
-      if (!focused || event.ctrlKey || event.altKey || event.metaKey || ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target?.tagName)) return
+      if (!focused || event.altKey || event.metaKey || ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target?.tagName)) return
+      if (event.ctrlKey && event.key.toLowerCase() === 'r') {
+        if (!selectedId) return
+        event.preventDefault()
+        setSpeedBarClipId((current) => current === selectedId ? null : selectedId)
+        setContextMenu(null)
+        return
+      }
+      if (event.ctrlKey) return
       if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
       event.preventDefault()
       if (event.shiftKey) {
@@ -42,6 +54,21 @@ export default function TimelinePanel({ clips, tracks, selectedId, selectedIds =
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [focused, selectedId, clips, playhead, onSelectClips, onNudgeClip, onNudgePlayhead])
+
+  useEffect(() => {
+    if (!contextMenu) return undefined
+    const close = (event) => {
+      if (event.type === 'keydown' && event.key !== 'Escape') return
+      if (event.type === 'pointerdown' && event.target.closest('.timeline-context-menu')) return
+      setContextMenu(null)
+    }
+    document.addEventListener('pointerdown', close)
+    document.addEventListener('keydown', close)
+    return () => {
+      document.removeEventListener('pointerdown', close)
+      document.removeEventListener('keydown', close)
+    }
+  }, [contextMenu])
 
   useEffect(() => {
     const element = scrollRef.current
@@ -152,6 +179,43 @@ export default function TimelinePanel({ clips, tracks, selectedId, selectedIds =
     }
     button.setPointerCapture(event.pointerId)
   }
+  const handleSpeedPointerDown = (event, clip) => {
+    event.preventDefault()
+    event.stopPropagation()
+    if (selectedId !== clip.id) onSelectClip(clip.id)
+    speedDrag.current = { pointerId: event.pointerId, clipId: clip.id, startX: event.clientX, startSpeed: Number(clip.speed) > 0 ? Number(clip.speed) : 1, speed: Number(clip.speed) > 0 ? Number(clip.speed) : 1 }
+    event.currentTarget.setPointerCapture(event.pointerId)
+  }
+  const handleSpeedPointerMove = (event) => {
+    const session = speedDrag.current
+    if (!session || session.pointerId !== event.pointerId) return
+    const speed = Math.round(Math.max(0.25, Math.min(4, session.startSpeed * (2 ** ((event.clientX - session.startX) / 180)))) * 100) / 100
+    session.speed = speed
+    setSpeedDragPreview({ clipId: session.clipId, speed })
+  }
+  const finishSpeedPointer = (event, cancelled = false) => {
+    const session = speedDrag.current
+    if (!session || session.pointerId !== event.pointerId) return
+    event.preventDefault()
+    event.stopPropagation()
+    speedDrag.current = null
+    setSpeedDragPreview(null)
+    if (!cancelled) {
+      onSetClipSpeed?.(session.clipId, session.speed)
+      setSpeedBarClipId(session.clipId)
+    }
+  }
+  const openClipMenu = (event, clip) => {
+    event.preventDefault()
+    event.stopPropagation()
+    if (selectedId !== clip.id) onSelectClip(clip.id)
+    setContextMenu({ clipId: clip.id, x: Math.max(4, Math.min(event.clientX, window.innerWidth - 330)), y: Math.max(4, Math.min(event.clientY, window.innerHeight - 230)), submenu: false })
+  }
+  const chooseSpeed = (clip, speed) => {
+    onSetClipSpeed?.(clip.id, speed)
+    setSpeedBarClipId(clip.id)
+    setContextMenu(null)
+  }
   const handleClipPointerMove = (event) => {
     if (trimDrag.current?.pointerId === event.pointerId) {
       trimDrag.current.delta = (event.clientX - trimDrag.current.startX) / pixelsPerSecond
@@ -243,6 +307,7 @@ export default function TimelinePanel({ clips, tracks, selectedId, selectedIds =
                   onPointerMove={handleClipPointerMove}
                   onPointerUp={(event) => finishClipDrag(event)}
                   onPointerCancel={(event) => finishClipDrag(event, true)}
+                  onContextMenu={(event) => openClipMenu(event, clip)}
                   onClick={(event) => {
                     if (suppressClick.current === clip.id) { suppressClick.current = null; event.preventDefault(); return }
                     onSelectClip(clip.id, event.shiftKey)
@@ -254,6 +319,14 @@ export default function TimelinePanel({ clips, tracks, selectedId, selectedIds =
                 >
                   {clip.type === 'audio' ? <><span className="timeline-audio-wave" aria-hidden="true">▂▅▃▇▅▂▆▄▇▃▅▂▆▃▇▄▅▂▆▃▇▅▂▆▄▇▃▅▂</span><span className="timeline-clip-label">{clip.name}</span></> : <><span className="timeline-clip-thumb">{clip.type === 'video' ? <video src={clip.src} muted preload="metadata" /> : <img src={clip.src} alt="" />}</span><span className="timeline-clip-label">{clip.name}</span></>}
                   <span className="timeline-clip-duration">{formatTime(clip.end - clip.start)}</span>
+                  {speedBarClipId === clip.id && (() => {
+                    const speed = speedDragPreview?.clipId === clip.id ? speedDragPreview.speed : (clip.speed || 1)
+                    return <span className="timeline-speed-bar" title="拖动两端可调速；每移动 180px，速度翻倍或减半">
+                      <span className="timeline-speed-handle left" onPointerDown={(event) => handleSpeedPointerDown(event, clip)} onPointerMove={handleSpeedPointerMove} onPointerUp={(event) => finishSpeedPointer(event)} onPointerCancel={(event) => finishSpeedPointer(event, true)} />
+                      <span className="timeline-speed-value">{Math.round(speed * 100)}%</span>
+                      <span className="timeline-speed-handle right" onPointerDown={(event) => handleSpeedPointerDown(event, clip)} onPointerMove={handleSpeedPointerMove} onPointerUp={(event) => finishSpeedPointer(event)} onPointerCancel={(event) => finishSpeedPointer(event, true)} />
+                    </span>
+                  })()}
                   {selectedId === clip.id && <><span className="timeline-trim-handle left" data-edge="left" aria-label="拖动调整片段入点" /><span className="timeline-trim-handle right" data-edge="right" aria-label="拖动调整片段出点" /></>}
                 </button>
               })}
@@ -264,6 +337,20 @@ export default function TimelinePanel({ clips, tracks, selectedId, selectedIds =
           </div>
         })}
       </div>
+      {contextMenu && (() => {
+        const clip = clips.find((item) => item.id === contextMenu.clipId)
+        if (!clip) return null
+        const presets = [{ label: '50%', speed: 0.5 }, { label: '25%', speed: 0.25 }, { label: '150%', speed: 1.5 }, { label: '200%', speed: 2 }]
+        return <div className="timeline-context-menu" style={{ left: contextMenu.x, top: contextMenu.y }} onContextMenu={(event) => event.preventDefault()}>
+          <button className="timeline-context-item" onMouseEnter={() => setContextMenu((current) => current && ({ ...current, submenu: true }))} onClick={() => setContextMenu((current) => current && ({ ...current, submenu: true }))}>
+            <span>变速 <small>{Math.round((clip.speed || 1) * 100)}%</small></span><ChevronRight size={14} />
+          </button>
+          {contextMenu.submenu && <div className="timeline-context-submenu">
+            {presets.map((option) => <button key={option.speed} className={`timeline-context-item ${Math.abs((clip.speed || 1) - option.speed) < 0.005 ? 'active' : ''}`} onClick={() => chooseSpeed(clip, option.speed)}>{option.label}</button>)}
+            {Math.abs((clip.speed || 1) - 1) > 0.005 && <button className="timeline-context-item" onClick={() => chooseSpeed(clip, 1)}>100%（恢复原速）</button>}
+          </div>}
+        </div>
+      })()}
       {marquee && <div className="timeline-selection-marquee" aria-hidden="true" style={{ left: marquee.left, top: marquee.top, width: marquee.width, height: marquee.height }} />}
       <div className="timeline-footer">
         <span>项目自动保存在此浏览器</span>

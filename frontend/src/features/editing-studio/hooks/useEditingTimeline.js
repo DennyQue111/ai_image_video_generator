@@ -13,7 +13,7 @@ function normalizeClips(clips = [], tracks = DEFAULT_TRACKS) {
   clips.forEach((clip) => {
     const timelineStart = Number.isFinite(clip.timelineStart) ? clip.timelineStart : cursor
     cursor = Math.max(cursor, timelineStart + Math.max(0, clip.end - clip.start))
-    const normalized = { ...clip, timelineStart }
+    const normalized = { ...clip, timelineStart, speed: Number.isFinite(Number(clip.speed)) && Number(clip.speed) > 0 ? Number(clip.speed) : 1 }
     if (normalized.type === 'audio' && !normalized.linkedClipId && normalized.parentClipId) normalized.linkedClipId = normalized.parentClipId
     // A few saved timeline records have duplicate `*-audio` IDs and a stale
     // parent link. Restore the conventional parent only while the video still
@@ -119,7 +119,9 @@ export function useEditingTimeline() {
       || (playhead >= totalDuration && sorted.at(-1))
     if (!clip) return null
     const duration = Math.max(0, clip.end - clip.start)
-    return { clip, timelineStart: clip.timelineStart, sourceTime: clip.start + Math.max(0, Math.min(duration, playhead - clip.timelineStart)) }
+    const offset = Math.max(0, Math.min(duration, playhead - clip.timelineStart))
+    const sourceEnd = Number.isFinite(clip.sourceDuration) ? clip.sourceDuration : clip.end
+    return { clip, timelineStart: clip.timelineStart, sourceTime: Math.min(sourceEnd, clip.start + offset * (clip.speed || 1)) }
   }, [clips, playhead, totalDuration])
 
   useEffect(() => {
@@ -165,6 +167,7 @@ export function useEditingTimeline() {
       name: asset.filename,
       src: asset.url,
       type: asset.type,
+      speed: 1,
       start: 0,
       end: isImage ? 5 : 10,
       sourceDuration: isImage ? 5 : 10,
@@ -198,6 +201,7 @@ export function useEditingTimeline() {
           name: file.name,
           src: response.data.url,
           type,
+          speed: 1,
           start: 0,
           end: type === 'image' ? 5 : 10,
           sourceDuration: type === 'image' ? 5 : 10,
@@ -241,6 +245,18 @@ export function useEditingTimeline() {
         return clip
       })
     })
+  }
+
+  const setClipSpeed = (id, requestedSpeed) => {
+    const clip = clips.find((item) => item.id === id)
+    if (!clip) return
+    const speed = Math.round(Math.max(0.25, Math.min(4, Number(requestedSpeed) || 1)) * 100) / 100
+    const linkedId = clip.type === 'audio' ? clip.linkedClipId : clip.id
+    const pair = linkedId ? clips.filter((item) => item.id === linkedId || item.linkedClipId === linkedId) : [clip]
+    const pairIds = new Set(pair.map((item) => item.id))
+    if (pair.every((item) => (item.speed || 1) === speed)) return
+    rememberUndo()
+    setClips((items) => items.map((item) => pairIds.has(item.id) ? { ...item, speed } : item))
   }
 
   const selectClip = (id, additive = false) => {
@@ -442,12 +458,13 @@ export function useEditingTimeline() {
   useEffect(() => {
     const video = videoRef.current
     if (!video || activeInfo?.clip?.type !== 'video') return
+    video.playbackRate = activeInfo.clip.speed || 1
     const targetTime = Math.min(activeInfo.sourceTime, Math.max(0, video.duration - 0.05 || activeInfo.sourceTime))
     const seekThreshold = playing ? 0.35 : 0.015
     if (Math.abs(video.currentTime - targetTime) > seekThreshold) video.currentTime = targetTime
     if (playing) video.play().catch(() => setPlaying(false))
     else video.pause()
-  }, [activeInfo?.clip?.id, activeInfo?.sourceTime, playing])
+  }, [activeInfo?.clip?.id, activeInfo?.clip?.speed, activeInfo?.sourceTime, playing])
 
   useEffect(() => {
     if (!playing || totalDuration <= 0) return undefined
@@ -468,7 +485,7 @@ export function useEditingTimeline() {
   return {
     library, clips, setClips, tracks, addTrack, removeTrack, selected, selectedId, selectedIds, playhead, setPlayhead, playing, setPlaying, frameRate, setProjectFrameRate,
     libraryError, videoRef, activeInfo, totalDuration, loadLibrary, addAsset,
-    addLocalFiles, updateClip, selectClip, selectClips, separateAudio, removeSelected, splitSelected, moveClip, trimClip, undo, canUndo: undoCount > 0, loadProject,
+    addLocalFiles, updateClip, setClipSpeed, selectClip, selectClips, separateAudio, removeSelected, splitSelected, moveClip, trimClip, undo, canUndo: undoCount > 0, loadProject,
     handleMetadata, onVideoTime, onVideoEnded,
   }
 }

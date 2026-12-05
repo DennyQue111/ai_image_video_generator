@@ -42,7 +42,7 @@ export default function EditingStudio() {
     library, clips, tracks, addTrack, removeTrack, selected, selectedId, selectedIds, playhead, setPlayhead, playing, setPlaying,
     frameRate, setProjectFrameRate,
     libraryError, videoRef, activeInfo, totalDuration, loadLibrary, addAsset,
-    addLocalFiles, updateClip, selectClip, selectClips, separateAudio, removeSelected, splitSelected, moveClip, trimClip, undo, canUndo, loadProject,
+    addLocalFiles, updateClip, setClipSpeed, selectClip, selectClips, separateAudio, removeSelected, splitSelected, moveClip, trimClip, undo, canUndo, loadProject,
     handleMetadata, onVideoTime, onVideoEnded,
   } = timeline
 
@@ -185,6 +185,7 @@ export default function EditingStudio() {
         onSetPlayhead={(time) => { setPlaying(false); setPlayhead(time) }}
         onMoveClip={moveClip}
         onTrimClip={trimClip}
+        onSetClipSpeed={setClipSpeed}
         onSeparateAudio={separateAudio}
         tracks={tracks}
         onAddTrack={addTrack}
