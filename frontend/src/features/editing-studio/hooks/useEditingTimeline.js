@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import axios from 'axios'
+import { getClipSourceTime, getClipSpeedAt, getClipTimelineDuration } from '../utils/retime'
 
 const PROJECT_KEY = 'ai-image-video-generator:editing-studio:v1'
 const TRACKS_KEY = 'ai-image-video-generator:editing-studio:tracks:v1'
@@ -12,9 +13,15 @@ function normalizeClips(clips = [], tracks = DEFAULT_TRACKS) {
   const byId = new Map()
   clips.forEach((clip) => {
     const timelineStart = Number.isFinite(clip.timelineStart) ? clip.timelineStart : cursor
-    cursor = Math.max(cursor, timelineStart + Math.max(0, clip.end - clip.start))
-    const normalized = { ...clip, timelineStart, speed: Number.isFinite(Number(clip.speed)) && Number(clip.speed) > 0 ? Number(clip.speed) : 1 }
+    const duration = getClipTimelineDuration(clip)
+    cursor = Math.max(cursor, timelineStart + duration)
+    const { speedRegion: _discardedLegacySpeedRegion, ...clipData } = clip
+    const normalized = { ...clipData, timelineStart, timelineDuration: duration, speed: Number.isFinite(Number(clip.speed)) && Number(clip.speed) > 0 ? Number(clip.speed) : 1 }
     if (normalized.type === 'audio' && !normalized.linkedClipId && normalized.parentClipId) normalized.linkedClipId = normalized.parentClipId
+    if (normalized.type === 'audio' && normalized.linkedClipId) {
+      const parent = clips.find((item) => item.id === normalized.linkedClipId && item.type === 'video')
+      if (parent?.audioSeparated) delete normalized.linkedClipId
+    }
     // A few saved timeline records have duplicate `*-audio` IDs and a stale
     // parent link. Restore the conventional parent only while the video still
     // owns linked audio; a deliberately separated audio clip stays detached.
@@ -96,6 +103,7 @@ export function useEditingTimeline() {
         start: Number.isFinite(clip.sourceStartFrame) ? clip.sourceStartFrame / sourceFps : (clip.start || 0),
         end: Number.isFinite(clip.sourceEndFrame) ? clip.sourceEndFrame / sourceFps : (clip.end || 0),
         sourceDuration: Number.isFinite(clip.sourceDurationFrames) ? clip.sourceDurationFrames / sourceFps : clip.sourceDuration,
+        timelineDuration: Number.isFinite(clip.timelineDurationFrame) ? clip.timelineDurationFrame / projectFps : undefined,
       }
     })
     setClips(normalizeClips(restoredClips, nextTracks))
@@ -110,18 +118,17 @@ export function useEditingTimeline() {
   }
 
   const selected = clips.find((clip) => clip.id === selectedId) || null
-  const totalDuration = clips.reduce((end, clip) => Math.max(end, clip.timelineStart + Math.max(0, clip.end - clip.start)), 0)
+  const totalDuration = clips.reduce((end, clip) => Math.max(end, clip.timelineStart + getClipTimelineDuration(clip)), 0)
   const activeInfo = useMemo(() => {
     // The preview displays the picture track. Detached audio can overlap it in
     // time, but must never take over the visual preview selection.
     const sorted = clips.filter((item) => item.type !== 'audio').sort((a, b) => a.timelineStart - b.timelineStart)
-    const clip = sorted.find((item) => playhead >= item.timelineStart && playhead < item.timelineStart + (item.end - item.start))
+    const clip = sorted.find((item) => playhead >= item.timelineStart && playhead < item.timelineStart + getClipTimelineDuration(item))
       || (playhead >= totalDuration && sorted.at(-1))
     if (!clip) return null
-    const duration = Math.max(0, clip.end - clip.start)
+    const duration = getClipTimelineDuration(clip)
     const offset = Math.max(0, Math.min(duration, playhead - clip.timelineStart))
-    const sourceEnd = Number.isFinite(clip.sourceDuration) ? clip.sourceDuration : clip.end
-    return { clip, timelineStart: clip.timelineStart, sourceTime: Math.min(sourceEnd, clip.start + offset * (clip.speed || 1)) }
+    return { clip, timelineStart: clip.timelineStart, sourceTime: getClipSourceTime(clip, offset), playbackRate: getClipSpeedAt(clip) }
   }, [clips, playhead, totalDuration])
 
   useEffect(() => {
@@ -158,7 +165,7 @@ export function useEditingTimeline() {
     rememberUndo()
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
     const isImage = asset.type === 'image'
-    const timelineStart = clips.reduce((end, item) => Math.max(end, item.timelineStart + item.end - item.start), 0)
+    const timelineStart = clips.reduce((end, item) => Math.max(end, item.timelineStart + getClipTimelineDuration(item)), 0)
     const videoTrackId = tracks.find((track) => track.type === 'video')?.id
     const audioTrackId = tracks.find((track) => track.type === 'audio')?.id
     const clip = {
@@ -175,6 +182,7 @@ export function useEditingTimeline() {
       trackId: videoTrackId,
       timelineStart,
     }
+    clip.timelineDuration = clip.end - clip.start
     const linkedAudio = !isImage ? { ...clip, id: `${id}-audio`, type: 'audio', trackId: audioTrackId, linkedClipId: id, name: `${asset.filename} · 音频`, grade: undefined } : null
     setClips((items) => [...items, clip, ...(linkedAudio ? [linkedAudio] : [])])
     if (!frameRate && asset.type === 'video' && asset.id) {
@@ -206,17 +214,18 @@ export function useEditingTimeline() {
           end: type === 'image' ? 5 : 10,
           sourceDuration: type === 'image' ? 5 : 10,
           grade: { brightness: 100, contrast: 100, saturation: 100 },
+          timelineDuration: type === 'image' ? 5 : 10,
           trackId: historyState.current.tracks.find((track) => track.type === 'video')?.id,
         }
       }))
       rememberUndo()
       const newClips = []
       setClips((items) => {
-        let timelineStart = items.reduce((end, item) => Math.max(end, item.timelineStart + item.end - item.start), 0)
+        let timelineStart = items.reduce((end, item) => Math.max(end, item.timelineStart + getClipTimelineDuration(item)), 0)
         importedClips.forEach((clip) => {
           const placed = { ...clip, timelineStart }
           newClips.push(placed)
-          timelineStart += clip.end - clip.start
+          timelineStart += getClipTimelineDuration(clip)
           if (clip.type === 'video') newClips.push({ ...placed, id: `${clip.id}-audio`, type: 'audio', trackId: historyState.current.tracks.find((track) => track.type === 'audio')?.id, linkedClipId: clip.id, name: `${clip.name} · 音频`, grade: undefined })
         })
         return [...items, ...newClips]
@@ -241,7 +250,7 @@ export function useEditingTimeline() {
       const linkedId = target?.type === 'audio' ? target.linkedClipId : target?.id
       return items.map((clip) => {
         if (clip.id === id) return { ...clip, ...patch }
-        if (linkedId && clip.linkedClipId === linkedId && ('start' in patch || 'end' in patch || 'timelineStart' in patch || 'sourceDuration' in patch)) return { ...clip, ...Object.fromEntries(['start', 'end', 'timelineStart', 'sourceDuration'].filter((key) => key in patch).map((key) => [key, patch[key]])) }
+        if (linkedId && clip.linkedClipId === linkedId && ('start' in patch || 'end' in patch || 'timelineStart' in patch || 'timelineDuration' in patch || 'sourceDuration' in patch || 'speed' in patch)) return { ...clip, ...Object.fromEntries(['start', 'end', 'timelineStart', 'timelineDuration', 'sourceDuration', 'speed'].filter((key) => key in patch).map((key) => [key, patch[key]])) }
         return clip
       })
     })
@@ -254,9 +263,35 @@ export function useEditingTimeline() {
     const linkedId = clip.type === 'audio' ? clip.linkedClipId : clip.id
     const pair = linkedId ? clips.filter((item) => item.id === linkedId || item.linkedClipId === linkedId) : [clip]
     const pairIds = new Set(pair.map((item) => item.id))
-    if (pair.every((item) => (item.speed || 1) === speed)) return
+    const timelineDuration = (clip.end - clip.start) / speed
+    if (pair.every((item) => Math.abs((item.speed || 1) - speed) < 0.005 && Math.abs(getClipTimelineDuration(item) - timelineDuration) < 0.0001)) return
     rememberUndo()
-    setClips((items) => items.map((item) => pairIds.has(item.id) ? { ...item, speed } : item))
+    setClips((items) => items.map((item) => pairIds.has(item.id) ? {
+      ...item,
+      speed,
+      timelineDuration: (item.end - item.start) / speed,
+    } : item))
+  }
+
+  const resizeClipWithSpeed = (id, edge, delta) => {
+    const clip = clips.find((item) => item.id === id)
+    if (!clip) return
+    const linkedId = clip.type === 'audio' ? clip.linkedClipId : clip.id
+    const pair = linkedId ? clips.filter((item) => item.id === linkedId || item.linkedClipId === linkedId) : [clip]
+    const pairIds = new Set(pair.map((item) => item.id))
+    const frame = 1 / (frameRate || 24)
+    const duration = getClipTimelineDuration(clip)
+    const sourceDuration = clip.end - clip.start
+    const minDuration = Math.max(frame, sourceDuration / 4)
+    const maxDuration = Math.min(sourceDuration / 0.25, edge === 'left' ? duration + clip.timelineStart : Number.POSITIVE_INFINITY)
+    const nextDuration = Math.max(minDuration, Math.min(maxDuration, duration + (edge === 'right' ? delta : -delta)))
+    const actualDelta = edge === 'right' ? nextDuration - duration : duration - nextDuration
+    const speed = Math.round(Math.max(0.25, Math.min(4, sourceDuration / nextDuration)) * 100) / 100
+    if (Math.abs(nextDuration - duration) < frame / 2) return
+    rememberUndo()
+    setClips((items) => items.map((item) => pairIds.has(item.id)
+      ? { ...item, timelineStart: Math.max(0, item.timelineStart + (edge === 'left' ? actualDelta : 0)), timelineDuration: nextDuration, speed }
+      : item))
   }
 
   const selectClip = (id, additive = false) => {
@@ -306,19 +341,20 @@ export function useEditingTimeline() {
     // edge move back through the removed section, limited only by source 0
     // and the timeline's 0 position. The previous minStart clamp blocked any
     // negative trim on the right-hand side of a split.
-    const minDelta = Math.max(...pair.flatMap((item) => [-item.start, -item.timelineStart]))
-    const nextStart = edge === 'left' ? Math.max(0, clip.start + Math.max(minDelta, delta)) : clip.start
+    const minDelta = Math.max(...pair.flatMap((item) => [-item.start, -item.timelineStart * clip.speed]))
+    const nextStart = edge === 'left' ? Math.max(0, clip.start + Math.max(minDelta, delta * clip.speed)) : clip.start
     const appliedDelta = nextStart - clip.start
     const maxSource = Math.min(...pair.map((item) => Number.isFinite(item.sourceDuration) ? item.sourceDuration : item.end))
-    const nextEnd = edge === 'right' ? Math.max(clip.start + frame, Math.min(maxSource, clip.end + delta)) : clip.end
+    const nextEnd = edge === 'right' ? Math.max(clip.start + frame, Math.min(maxSource, clip.end + delta * clip.speed)) : clip.end
     if (edge === 'left' && (Math.abs(appliedDelta) < frame / 2 || nextStart >= clip.end - frame)) return
     if (edge === 'right' && Math.abs(nextEnd - clip.end) < frame / 2) return
     rememberUndo()
     setClips((items) => items.map((item) => {
       if (!pairIds.has(item.id)) return item
-      return edge === 'left'
-        ? { ...item, start: item.start + appliedDelta, timelineStart: item.timelineStart + appliedDelta }
-        : { ...item, end: nextEnd }
+      const appliedSourceDelta = edge === 'left' ? appliedDelta : nextEnd - item.end
+      const nextSourceDuration = edge === 'left' ? item.end - (item.start + appliedSourceDelta) : nextEnd - item.start
+      const nextTimelineDuration = Math.max(frame, getClipTimelineDuration(item) + (edge === 'left' ? -appliedSourceDelta : appliedSourceDelta) / Math.max(0.25, item.speed))
+      return { ...item, ...(edge === 'left' ? { start: item.start + appliedSourceDelta, timelineStart: item.timelineStart + appliedSourceDelta / Math.max(0.25, item.speed) } : { end: nextEnd }), timelineDuration: nextTimelineDuration, speed: nextSourceDuration / nextTimelineDuration }
     }))
   }
 
@@ -339,13 +375,15 @@ export function useEditingTimeline() {
   const splitSelected = () => {
     if (selected?.type === 'audio' && !selected.linkedClipId) {
       const offset = playhead - selected.timelineStart
-      const cutAt = selected.start + offset
+      const cutAt = getClipSourceTime(selected, offset)
       const frame = 1 / (frameRate || 24)
       if (cutAt <= selected.start + frame / 2 || cutAt >= selected.end - frame / 2) return
       rememberUndo()
       const suffix = Date.now()
-      const left = { ...selected, id: `${selected.id}-a-${suffix}`, end: cutAt, name: `${selected.name} · A` }
-      const right = { ...selected, id: `${selected.id}-b-${suffix}`, start: cutAt, timelineStart: playhead, name: `${selected.name} · B` }
+      const splitOffset = playhead - selected.timelineStart
+      const duration = getClipTimelineDuration(selected)
+      const left = { ...selected, id: `${selected.id}-a-${suffix}`, end: cutAt, timelineDuration: splitOffset, name: `${selected.name} · A` }
+      const right = { ...selected, id: `${selected.id}-b-${suffix}`, start: cutAt, timelineStart: playhead, timelineDuration: duration - splitOffset, name: `${selected.name} · B` }
       setClips((items) => [...items.filter((clip) => clip.id !== selected.id), left, right])
       setSelectedId(right.id)
       setSelectedIds([right.id])
@@ -356,15 +394,17 @@ export function useEditingTimeline() {
     const source = videoSelected
     const index = clips.findIndex((clip) => clip.id === source.id)
     const offset = playhead - source.timelineStart
-    const cutAt = source.start + offset
+    const cutAt = getClipSourceTime(source, offset)
     if (cutAt <= source.start + 0.15 || cutAt >= source.end - 0.15) return
     rememberUndo()
     const audio = clips.find((clip) => clip.linkedClipId === source.id)
     const leftId = `${source.id}-a-${Date.now()}`, rightId = `${source.id}-b-${Date.now()}`
-    const left = { ...source, id: leftId, end: cutAt, name: `${source.name} · A` }
-    const right = { ...source, id: rightId, start: cutAt, timelineStart: playhead, name: `${source.name} · B` }
-    const leftAudio = audio ? { ...audio, id: `${leftId}-audio`, linkedClipId: leftId, end: cutAt, name: `${audio.name} · A` } : null
-    const rightAudio = audio ? { ...audio, id: `${rightId}-audio`, linkedClipId: rightId, start: cutAt, timelineStart: playhead, name: `${audio.name} · B` } : null
+    const splitOffset = playhead - source.timelineStart
+    const duration = getClipTimelineDuration(source)
+    const left = { ...source, id: leftId, end: cutAt, timelineDuration: splitOffset, name: `${source.name} · A` }
+    const right = { ...source, id: rightId, start: cutAt, timelineStart: playhead, timelineDuration: duration - splitOffset, name: `${source.name} · B` }
+    const leftAudio = audio ? { ...audio, id: `${leftId}-audio`, linkedClipId: leftId, end: cutAt, timelineDuration: splitOffset, name: `${audio.name} · A` } : null
+    const rightAudio = audio ? { ...audio, id: `${rightId}-audio`, linkedClipId: rightId, start: cutAt, timelineStart: playhead, timelineDuration: duration - splitOffset, name: `${audio.name} · B` } : null
     const related = [left, ...(leftAudio ? [leftAudio] : []), right, ...(rightAudio ? [rightAudio] : [])]
     setClips((items) => [...items.filter((clip) => clip.id !== source.id && clip.linkedClipId !== source.id), ...related])
     setSelectedId(right.id)
@@ -392,17 +432,17 @@ export function useEditingTimeline() {
       const desiredDelta = Math.max(-originalStart, (Number(requestedStart) || 0) - originalStart)
       const trackOf = (clip) => clip.trackId || (clip.type === 'audio' ? 'audio-1' : 'video-1')
       const targetTrack = (clip) => clip.id === sourceId ? trackId : trackOf(clip)
-      const collides = (a, b, delta) => a.timelineStart + delta < b.timelineStart + b.end - b.start - 0.01
-        && a.timelineStart + delta + a.end - a.start > b.timelineStart + 0.01
+      const collides = (a, b, delta) => a.timelineStart + delta < b.timelineStart + getClipTimelineDuration(b) - 0.01
+        && a.timelineStart + delta + getClipTimelineDuration(a) > b.timelineStart + 0.01
       const candidates = [desiredDelta]
       movingClips.forEach((item) => items.filter((other) => !movingIds.has(other.id) && trackOf(other) === targetTrack(item)).forEach((other) => {
-        candidates.push(other.timelineStart - (item.timelineStart + item.end - item.start))
-        candidates.push(other.timelineStart + other.end - other.start - item.timelineStart)
+        candidates.push(other.timelineStart - (item.timelineStart + getClipTimelineDuration(item)))
+        candidates.push(other.timelineStart + getClipTimelineDuration(other) - item.timelineStart)
       }))
       candidates.sort((a, b) => Math.abs(a - desiredDelta) - Math.abs(b - desiredDelta))
       const delta = candidates.find((candidate) => candidate >= -originalStart - 0.001 && movingClips.every((item) =>
         items.filter((other) => !movingIds.has(other.id) && trackOf(other) === targetTrack(item)).every((other) => !collides(item, other, candidate))))
-        ?? Math.max(-originalStart, ...items.filter((item) => !movingIds.has(item.id)).map((item) => item.timelineStart + item.end - item.start - originalStart))
+        ?? Math.max(-originalStart, ...items.filter((item) => !movingIds.has(item.id)).map((item) => item.timelineStart + getClipTimelineDuration(item) - originalStart))
       return items.map((clip) => {
         if (!movingIds.has(clip.id)) return clip
         return { ...clip, timelineStart: Math.max(0, clip.timelineStart + delta), ...(clip.id === sourceId ? { trackId } : {}) }
@@ -440,7 +480,10 @@ export function useEditingTimeline() {
     if (!Number.isFinite(clip.sourceDuration) || Math.abs(clip.sourceDuration - duration) > 0.01) patch.sourceDuration = duration
     // Ten seconds is the temporary duration assigned before browser metadata
     // arrives. Correct the untouched default, but preserve intentional trims.
-    if (clip.sourceDuration === 10 && clip.start === 0 && clip.end === 10) patch.end = duration
+    if (clip.sourceDuration === 10 && clip.start === 0 && clip.end === 10) {
+      patch.end = duration
+      patch.timelineDuration = duration / (clip.speed || 1)
+    }
     if (Object.keys(patch).length) updateClip(clip.id, patch, false)
   }
 
@@ -458,13 +501,13 @@ export function useEditingTimeline() {
   useEffect(() => {
     const video = videoRef.current
     if (!video || activeInfo?.clip?.type !== 'video') return
-    video.playbackRate = activeInfo.clip.speed || 1
+    video.playbackRate = activeInfo.playbackRate || 1
     const targetTime = Math.min(activeInfo.sourceTime, Math.max(0, video.duration - 0.05 || activeInfo.sourceTime))
     const seekThreshold = playing ? 0.35 : 0.015
     if (Math.abs(video.currentTime - targetTime) > seekThreshold) video.currentTime = targetTime
     if (playing) video.play().catch(() => setPlaying(false))
     else video.pause()
-  }, [activeInfo?.clip?.id, activeInfo?.clip?.speed, activeInfo?.sourceTime, playing])
+  }, [activeInfo?.clip?.id, activeInfo?.playbackRate, activeInfo?.sourceTime, playing])
 
   useEffect(() => {
     if (!playing || totalDuration <= 0) return undefined
@@ -485,7 +528,7 @@ export function useEditingTimeline() {
   return {
     library, clips, setClips, tracks, addTrack, removeTrack, selected, selectedId, selectedIds, playhead, setPlayhead, playing, setPlaying, frameRate, setProjectFrameRate,
     libraryError, videoRef, activeInfo, totalDuration, loadLibrary, addAsset,
-    addLocalFiles, updateClip, setClipSpeed, selectClip, selectClips, separateAudio, removeSelected, splitSelected, moveClip, trimClip, undo, canUndo: undoCount > 0, loadProject,
+    addLocalFiles, updateClip, setClipSpeed, resizeClipWithSpeed, selectClip, selectClips, separateAudio, removeSelected, splitSelected, moveClip, trimClip, undo, canUndo: undoCount > 0, loadProject,
     handleMetadata, onVideoTime, onVideoEnded,
   }
 }

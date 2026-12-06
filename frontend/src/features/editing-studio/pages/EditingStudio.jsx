@@ -15,10 +15,11 @@ function serializeClipsAsFrames(clips, projectFps) {
   const sourceFpsByAsset = new Map(clips.filter((clip) => clip.type === 'video' && clip.assetId && Number(clip.sourceFrameRate) > 0).map((clip) => [clip.assetId, Number(clip.sourceFrameRate)]))
   return clips.map((clip) => {
     const sourceFps = Number(clip.sourceFrameRate) > 0 ? Number(clip.sourceFrameRate) : sourceFpsByAsset.get(clip.assetId) || projectFps
-    const { timelineStart, start, end, sourceDuration, ...metadata } = clip
+    const { timelineStart, timelineDuration, start, end, sourceDuration, speedRegion, ...metadata } = clip
     return {
       ...metadata,
       timelineStartFrame: Math.round((Number(timelineStart) || 0) * projectFps),
+      timelineDurationFrame: Math.round((Number(timelineDuration) || (Number(end) - Number(start))) * projectFps),
       sourceStartFrame: Math.round((Number(start) || 0) * sourceFps),
       sourceEndFrame: Math.round((Number(end) || 0) * sourceFps),
       ...(Number.isFinite(sourceDuration) ? { sourceDurationFrames: Math.round(sourceDuration * sourceFps) } : {}),
@@ -42,7 +43,7 @@ export default function EditingStudio() {
     library, clips, tracks, addTrack, removeTrack, selected, selectedId, selectedIds, playhead, setPlayhead, playing, setPlaying,
     frameRate, setProjectFrameRate,
     libraryError, videoRef, activeInfo, totalDuration, loadLibrary, addAsset,
-    addLocalFiles, updateClip, setClipSpeed, selectClip, selectClips, separateAudio, removeSelected, splitSelected, moveClip, trimClip, undo, canUndo, loadProject,
+    addLocalFiles, updateClip, setClipSpeed, resizeClipWithSpeed, selectClip, selectClips, separateAudio, removeSelected, splitSelected, moveClip, trimClip, undo, canUndo, loadProject,
     handleMetadata, onVideoTime, onVideoEnded,
   } = timeline
 
@@ -186,6 +187,7 @@ export default function EditingStudio() {
         onMoveClip={moveClip}
         onTrimClip={trimClip}
         onSetClipSpeed={setClipSpeed}
+        onResizeClipWithSpeed={resizeClipWithSpeed}
         onSeparateAudio={separateAudio}
         tracks={tracks}
         onAddTrack={addTrack}

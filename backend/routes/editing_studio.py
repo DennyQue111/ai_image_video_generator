@@ -43,6 +43,51 @@ def _source_available_duration(clip: dict, source_start: float) -> float:
     return max(0.0, source_duration - source_start)
 
 
+def _append_retimed_audio(filters: list, input_index: int, source_start: float, duration: float,
+                          source_available: float, speed: float, label: str) -> str:
+    pieces = [(0.0, duration, 0.0, speed)]
+    pieces = [(timeline_start, length, source_offset, rate)
+              for timeline_start, length, source_offset, rate in pieces
+              if length > _TIMELINE_FLOAT_EPSILON]
+    prepared = []
+    for timeline_start, length, source_offset, rate in pieces:
+        requested = length * rate
+        available = max(0.0, source_available - source_offset)
+        read_duration = min(requested, available)
+        prepared.append({
+            "timeline_start": timeline_start,
+            "length": length,
+            "source_offset": source_offset,
+            "rate": rate,
+            "read_duration": read_duration,
+            "label": f"{label}piece{len(prepared)}",
+        })
+    source_pieces = [piece for piece in prepared if piece["read_duration"] > _TIMELINE_FLOAT_EPSILON]
+    if len(source_pieces) > 1:
+        split_outputs = "".join(f"[{label}src{i}]" for i in range(len(source_pieces)))
+        filters.append(f"[{input_index}:a]asplit={len(source_pieces)}{split_outputs}")
+    for index, piece in enumerate(prepared):
+        piece_label = piece["label"]
+        if piece["read_duration"] <= _TIMELINE_FLOAT_EPSILON:
+            filters.append(f"anullsrc=r=48000:cl=stereo:d={piece['length']:.9f},asetpts=PTS-STARTPTS[{piece_label}]")
+            continue
+        source_label = f"[{label}src{source_pieces.index(piece)}]" if len(source_pieces) > 1 else f"[{input_index}:a]"
+        source_time = source_start + piece["source_offset"]
+        chain = (
+            f"atrim=start={source_time:.9f}:duration={piece['read_duration']:.9f},"
+            "asetpts=PTS-STARTPTS"
+        )
+        if abs(piece["rate"] - 1) > 0.0001:
+            chain += f",{_atempo_chain(piece['rate'])}"
+        chain += f",apad=pad_dur={piece['length']:.9f},atrim=duration={piece['length']:.9f},asetpts=PTS-STARTPTS"
+        filters.append(f"{source_label}{chain}[{piece_label}]")
+    if len(prepared) == 1:
+        return prepared[0]["label"]
+    joined = "".join(f"[{piece['label']}]" for piece in prepared)
+    filters.append(f"{joined}concat=n={len(prepared)}:v=0:a=1[{label}]")
+    return label
+
+
 def _editing_export_dir():
     path = user_cache_root() / "editPanel" / "exports"
     path.mkdir(parents=True, exist_ok=True)
@@ -103,7 +148,7 @@ def _run_editing_export(export_id: str, request_data: dict):
                     width -= width % 2; height -= height % 2
                     break
         for index, clip in enumerate(clips):
-            duration = max(0.04, float(clip.get("end", 0)) - float(clip.get("start", 0)))
+            duration = max(0.04, float(clip.get("timelineDuration") or (float(clip.get("end", 0)) - float(clip.get("start", 0)))))
             speed = max(0.25, min(4.0, float(clip.get("speed") or 1)))
             start = max(cursor, float(clip.get("timelineStart", cursor)))
             gap_duration = start - cursor
@@ -146,11 +191,8 @@ def _run_editing_export(export_id: str, request_data: dict):
             if mode == "audio" and clip.get("type") == "audio":
                 source_start = float(clip.get("start", 0))
                 source_available = _source_available_duration(clip, source_start)
-                source_read_duration = min(duration * speed, source_available)
-                if source_read_duration <= 0:
-                    raise ValueError(f"片段没有可播放的源音频内容：{clip.get('name', asset_id)}")
-                filters.append(f"[{input_index}:a]atrim=start={source_start}:duration={source_read_duration},asetpts=PTS-STARTPTS,{_atempo_chain(speed)},apad=pad_dur={duration:.9f},atrim=duration={duration:.9f},asetpts=PTS-STARTPTS[a{index}]")
-                audio_segments.append(f"[a{index}]")
+                audio_label = _append_retimed_audio(filters, input_index, source_start, duration, source_available, speed, f"a{index}")
+                audio_segments.append(f"[{audio_label}]")
             elif include_audio and clip.get("type") == "video":
                 probe = shutil.which("ffprobe")
                 has_audio = False
@@ -160,14 +202,11 @@ def _run_editing_export(export_id: str, request_data: dict):
                 if has_audio:
                     source_start = float(clip.get("start", 0))
                     source_available = _source_available_duration(clip, source_start)
-                    source_read_duration = min(duration * speed, source_available)
-                    if source_read_duration <= 0:
-                        filters.append(f"anullsrc=r=48000:cl=stereo:d={duration:.9f},asetpts=PTS-STARTPTS[a{index}]")
-                    else:
-                        filters.append(f"[{input_index}:a]atrim=start={source_start}:duration={source_read_duration},asetpts=PTS-STARTPTS,{_atempo_chain(speed)},apad=pad_dur={duration:.9f},atrim=duration={duration:.9f},asetpts=PTS-STARTPTS[a{index}]")
+                    audio_label = _append_retimed_audio(filters, input_index, source_start, duration, source_available, speed, f"a{index}")
+                    audio_segments.append(f"[{audio_label}]")
                 else:
                     filters.append(f"anullsrc=r=48000:cl=stereo:d={duration},asetpts=PTS-STARTPTS[a{index}]")
-                audio_segments.append(f"[a{index}]")
+                    audio_segments.append(f"[a{index}]")
             elif include_audio:
                 filters.append(f"anullsrc=r=48000:cl=stereo:d={duration},asetpts=PTS-STARTPTS[a{index}]")
                 audio_segments.append(f"[a{index}]")

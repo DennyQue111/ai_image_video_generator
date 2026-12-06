@@ -2,6 +2,7 @@ import { Clapperboard, Pause, Play, Columns } from 'lucide-react'
 import { formatTime, formatTimecode, gradeFilter } from '../utils/format'
 import { useEffect, useRef, useState } from 'react'
 import { getSourceFrameRate } from '../utils/frameRateCache'
+import { getClipSourceTime, getClipSpeedAt, getClipTimelineDuration } from '../utils/retime'
 
 export default function PreviewPanel({ activeInfo, clips = [], videoRef, playhead, totalDuration, playing, onTogglePlayback, onSeek, onLoadedMetadata, onVideoTime, onVideoEnded, selectedClip, splitPreview, onToggleSplit, timelineFrameRate = 24 }) {
   const [sourceFrameRate, setSourceFrameRate] = useState(24)
@@ -37,7 +38,7 @@ export default function PreviewPanel({ activeInfo, clips = [], videoRef, playhea
       if (clip.type !== 'audio') continue
       const audio = audioRefs.current.get(clip.id)
       if (!audio) continue
-      const duration = Math.max(0, (Number(clip.end) || 0) - (Number(clip.start) || 0))
+      const duration = getClipTimelineDuration(clip)
       const offset = playhead - (Number(clip.timelineStart) || 0)
       const isActive = offset >= 0 && offset < duration
       if (!isActive) {
@@ -45,8 +46,8 @@ export default function PreviewPanel({ activeInfo, clips = [], videoRef, playhea
         continue
       }
       activeAudioIds.add(clip.id)
-      const speed = Number(clip.speed) > 0 ? Number(clip.speed) : 1
-      const sourceTime = (Number(clip.start) || 0) + offset * speed
+      const speed = getClipSpeedAt(clip)
+      const sourceTime = getClipSourceTime(clip, offset)
       // Don't seek or start an element before it knows its media duration. In
       // particular, clamping an out-of-range source time to duration - 0.03
       // can leave it repeatedly playing the final silent audio frame.

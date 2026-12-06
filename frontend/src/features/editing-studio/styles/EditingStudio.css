@@ -825,7 +825,7 @@
 .timeline-speed-bar {
   position: absolute;
   z-index: 5;
-  inset: 0 0 auto;
+  inset: 0 auto auto 0;
   height: 14px;
   display: flex;
   align-items: center;
@@ -852,8 +852,7 @@
 .timeline-speed-handle.left { left: 0; border-radius: 3px 0 0 3px; }
 .timeline-speed-handle.right { right: 0; border-radius: 0 3px 3px 0; }
 .timeline-speed-handle:hover { background: #b45309; }
-.timeline-context-menu,
-.timeline-context-submenu {
+.timeline-context-menu {
   position: fixed;
   z-index: 10000;
   min-width: 158px;
@@ -864,6 +863,14 @@
   box-shadow: 0 12px 32px #0009;
 }
 .timeline-context-submenu {
+  position: absolute;
+  z-index: 1;
+  min-width: 158px;
+  padding: 4px;
+  border: 1px solid #334155;
+  border-radius: 7px;
+  background: #111827;
+  box-shadow: 0 12px 32px #0009;
   top: -5px;
   left: calc(100% + 4px);
 }

@@ -2,6 +2,7 @@ import { Film, Image as ImageIcon, Palette } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { getSourceFrameRate } from '../utils/frameRateCache'
 import { formatTimecode } from '../utils/format'
+import { getClipTimelineDuration } from '../utils/retime'
 
 export default function ClipPropertiesPanel({ clip, onUpdate, onFrameRateChange, projectFrameRate = 24 }) {
   const [activeTab, setActiveTab] = useState('clip')
@@ -31,7 +32,6 @@ export default function ClipPropertiesPanel({ clip, onUpdate, onFrameRateChange,
     : frameRateState === 'ready'
       ? `${Number.isInteger(frameRate) ? frameRate : frameRate.toFixed(2)} fps`
       : '不可读取'
-  const durationFrameRate = clip?.type === 'video' ? (frameRate || clip.sourceFrameRate || projectFrameRate) : projectFrameRate
   return (
     <aside className="editing-properties">
       <div className="edit-property-tabs" role="tablist" aria-label="片段属性页签">
@@ -41,7 +41,7 @@ export default function ClipPropertiesPanel({ clip, onUpdate, onFrameRateChange,
       {!clip ? <p className="edit-empty">选择时间线中的片段查看属性或调整色彩。</p> : activeTab === 'clip' ? <div className="edit-property-content">
         <div className="edit-selected-name">{clip.type === 'video' ? <Film size={15} /> : <ImageIcon size={15} />}{clip.name}</div>
         <div className="edit-clip-detail"><span>素材类型</span><strong>{clip.type === 'video' ? '视频' : '图片'}</strong></div>
-        <div className="edit-clip-detail"><span>片段时长</span><strong>{formatTimecode(clip.end - clip.start, durationFrameRate)}</strong></div>
+        <div className="edit-clip-detail"><span>片段时长</span><strong>{formatTimecode(getClipTimelineDuration(clip), projectFrameRate)}</strong></div>
         {clip.type === 'video' && <div className="edit-clip-detail"><span>素材帧速率</span><strong>{frameRateLabel}</strong></div>}
       </div> : <div className="edit-property-content">
         <div className="edit-grade-title"><Palette size={14} />基础调色 · 预览</div>

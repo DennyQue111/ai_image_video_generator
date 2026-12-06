@@ -1,11 +1,12 @@
 import { Film, Music2, Pause, Play, Shrink, Maximize2, Plus, Minus, SlidersHorizontal, AudioLines, ChevronRight } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { formatTime, formatTimecode } from '../utils/format'
+import { getClipTimelineDuration } from '../utils/retime'
 
 const MIN_PPS = 18
 const MAX_PPS = 180
 
-export default function TimelinePanel({ clips, tracks, selectedId, selectedIds = [], activeClipId, playhead, totalDuration, onSelectClip, onSelectClips, onClearSelection, onSetPlayhead, onMoveClip, onTrimClip, onSetClipSpeed, onSeparateAudio, onAddTrack, onRemoveTrack, playing, onTogglePlayback, compactClips, onToggleCompact, zoomPercent, onZoomChange, style, frameRate = 24, onNudgePlayhead, onNudgeClip }) {
+export default function TimelinePanel({ clips, tracks, selectedId, selectedIds = [], activeClipId, playhead, totalDuration, onSelectClip, onSelectClips, onClearSelection, onSetPlayhead, onMoveClip, onTrimClip, onSetClipSpeed, onResizeClipWithSpeed, onSeparateAudio, onAddTrack, onRemoveTrack, playing, onTogglePlayback, compactClips, onToggleCompact, zoomPercent, onZoomChange, style, frameRate = 24, onNudgePlayhead, onNudgeClip }) {
   const scrubPointerId = useRef(null)
   const trackGesture = useRef(null)
   const clipDrag = useRef(null)
@@ -30,7 +31,12 @@ export default function TimelinePanel({ clips, tracks, selectedId, selectedIds =
       if (event.ctrlKey && event.key.toLowerCase() === 'r') {
         if (!selectedId) return
         event.preventDefault()
-        setSpeedBarClipId((current) => current === selectedId ? null : selectedId)
+        if (speedBarClipId === selectedId) {
+          setSpeedBarClipId(null)
+        } else {
+          const clip = clips.find((item) => item.id === selectedId)
+          setSpeedBarClipId(selectedId)
+        }
         setContextMenu(null)
         return
       }
@@ -42,7 +48,7 @@ export default function TimelinePanel({ clips, tracks, selectedId, selectedIds =
         const side = event.key === 'ArrowRight' ? 1 : -1
         const ids = clips.filter((clip) => side > 0
           ? clip.timelineStart >= boundary - 0.0001
-          : clip.timelineStart + clip.end - clip.start <= boundary + 0.0001
+          : clip.timelineStart + getClipTimelineDuration(clip) <= boundary + 0.0001
         ).map((clip) => clip.id)
         onSelectClips?.(ids)
         return
@@ -53,7 +59,7 @@ export default function TimelinePanel({ clips, tracks, selectedId, selectedIds =
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [focused, selectedId, clips, playhead, onSelectClips, onNudgeClip, onNudgePlayhead])
+  }, [focused, selectedId, speedBarClipId, clips, playhead, onSelectClips, onNudgeClip, onNudgePlayhead])
 
   useEffect(() => {
     if (!contextMenu) return undefined
@@ -179,19 +185,36 @@ export default function TimelinePanel({ clips, tracks, selectedId, selectedIds =
     }
     button.setPointerCapture(event.pointerId)
   }
-  const handleSpeedPointerDown = (event, clip) => {
+  const handleSpeedPointerDown = (event, clip, edge) => {
     event.preventDefault()
     event.stopPropagation()
     if (selectedId !== clip.id) onSelectClip(clip.id)
-    speedDrag.current = { pointerId: event.pointerId, clipId: clip.id, startX: event.clientX, startSpeed: Number(clip.speed) > 0 ? Number(clip.speed) : 1, speed: Number(clip.speed) > 0 ? Number(clip.speed) : 1 }
+    const duration = getClipTimelineDuration(clip)
+    const linkedAudio = clip.type === 'video' && !clip.audioSeparated
+      ? clips.find((item) => item.type === 'audio' && item.linkedClipId === clip.id)
+      : null
+    const pairedVideo = clip.type === 'audio' && clip.linkedClipId
+      ? clips.find((item) => item.type === 'video' && item.id === clip.linkedClipId && !item.audioSeparated)
+      : null
+    const clipIds = [...new Set([clip.id, linkedAudio?.id, pairedVideo?.id].filter(Boolean))]
+    speedDrag.current = { pointerId: event.pointerId, clipId: clip.id, clipIds, edge, startX: event.clientX, duration, startTimelineStart: clip.timelineStart, sourceDuration: clip.end - clip.start }
     event.currentTarget.setPointerCapture(event.pointerId)
   }
   const handleSpeedPointerMove = (event) => {
     const session = speedDrag.current
     if (!session || session.pointerId !== event.pointerId) return
-    const speed = Math.round(Math.max(0.25, Math.min(4, session.startSpeed * (2 ** ((event.clientX - session.startX) / 180)))) * 100) / 100
-    session.speed = speed
-    setSpeedDragPreview({ clipId: session.clipId, speed })
+    const deltaX = event.clientX - session.startX
+    const frame = 1 / frameRate
+    const rawDelta = Math.round((deltaX / pixelsPerSecond) * frameRate) / frameRate
+    const minDuration = Math.max(frame, session.sourceDuration / 4)
+    const maxDuration = session.sourceDuration / 0.25
+    const maxClipDuration = session.edge === 'left' ? session.duration + session.startTimelineStart : Number.POSITIVE_INFINITY
+    const duration = Math.max(minDuration, Math.min(maxDuration, maxClipDuration, session.duration + (session.edge === 'right' ? rawDelta : -rawDelta)))
+    const appliedDelta = session.edge === 'right' ? duration - session.duration : session.duration - duration
+    const timelineStart = Math.max(0, session.startTimelineStart + (session.edge === 'left' ? appliedDelta : 0))
+    const speed = session.sourceDuration / duration
+    session.preview = { clipId: session.clipId, clipIds: session.clipIds, timelineDuration: duration, timelineStart, speed }
+    setSpeedDragPreview(session.preview)
   }
   const finishSpeedPointer = (event, cancelled = false) => {
     const session = speedDrag.current
@@ -201,7 +224,9 @@ export default function TimelinePanel({ clips, tracks, selectedId, selectedIds =
     speedDrag.current = null
     setSpeedDragPreview(null)
     if (!cancelled) {
-      onSetClipSpeed?.(session.clipId, session.speed)
+      const delta = event.clientX - session.startX
+      const deltaSeconds = Math.round((delta / pixelsPerSecond) * frameRate) / frameRate
+      onResizeClipWithSpeed?.(session.clipId, session.edge, deltaSeconds)
       setSpeedBarClipId(session.clipId)
     }
   }
@@ -298,9 +323,12 @@ export default function TimelinePanel({ clips, tracks, selectedId, selectedIds =
               {trackClips.map((clip) => {
                 const trim = dragPreview?.clipId === clip.id && dragPreview.edge ? dragPreview : null
                 const previewDelta = trim ? Math.round(trim.delta * frameRate) / frameRate : 0
-                const leftDelta = trim?.edge === 'left' ? Math.max(-clip.timelineStart, -clip.start, Math.min(clip.end - clip.start - 1 / frameRate, previewDelta)) : 0
-                const rightDelta = trim?.edge === 'right' ? Math.max(-(clip.end - clip.start) + 1 / frameRate, Math.min((clip.sourceDuration || clip.end) - clip.end, previewDelta)) : 0
-                const width = Math.max(compactClips ? 12 : 24, (clip.end - clip.start - leftDelta + rightDelta) * pixelsPerSecond)
+                const baseDuration = getClipTimelineDuration(clip)
+                const sourcePerTimelineSecond = Math.max(0.25, clip.speed || 1)
+                const leftDelta = trim?.edge === 'left' ? Math.max(-clip.timelineStart, -clip.start / sourcePerTimelineSecond, Math.min(baseDuration - 1 / frameRate, previewDelta)) : 0
+                const rightDelta = trim?.edge === 'right' ? Math.max(-baseDuration + 1 / frameRate, Math.min(((clip.sourceDuration || clip.end) - clip.end) / sourcePerTimelineSecond, previewDelta)) : 0
+                const speedPreview = speedDragPreview?.clipIds?.includes(clip.id) ? speedDragPreview : null
+                const width = Math.max(compactClips ? 12 : 24, ((speedPreview?.timelineDuration ?? baseDuration) - leftDelta + rightDelta) * pixelsPerSecond)
                 return <button
                   key={clip.id}
                   onPointerDown={(event) => handleClipPointerDown(event, clip)}
@@ -314,17 +342,17 @@ export default function TimelinePanel({ clips, tracks, selectedId, selectedIds =
                   }}
                   data-clip-id={clip.id}
                   className={`timeline-clip ${selectedIds.includes(clip.id) || selectedId === clip.id ? 'selected' : ''} ${activeClipId === clip.id ? 'under-playhead' : ''}`}
-                  style={{ width, left: (clip.timelineStart + leftDelta) * pixelsPerSecond }}
+                  style={{ width, left: ((speedPreview?.timelineStart ?? clip.timelineStart) + leftDelta) * pixelsPerSecond }}
                   title={clip.name}
                 >
                   {clip.type === 'audio' ? <><span className="timeline-audio-wave" aria-hidden="true">▂▅▃▇▅▂▆▄▇▃▅▂▆▃▇▄▅▂▆▃▇▅▂▆▄▇▃▅▂</span><span className="timeline-clip-label">{clip.name}</span></> : <><span className="timeline-clip-thumb">{clip.type === 'video' ? <video src={clip.src} muted preload="metadata" /> : <img src={clip.src} alt="" />}</span><span className="timeline-clip-label">{clip.name}</span></>}
-                  <span className="timeline-clip-duration">{formatTime(clip.end - clip.start)}</span>
+                  <span className="timeline-clip-duration">{formatTime(speedPreview?.timelineDuration ?? baseDuration)}</span>
                   {speedBarClipId === clip.id && (() => {
-                    const speed = speedDragPreview?.clipId === clip.id ? speedDragPreview.speed : (clip.speed || 1)
-                    return <span className="timeline-speed-bar" title="拖动两端可调速；每移动 180px，速度翻倍或减半">
-                      <span className="timeline-speed-handle left" onPointerDown={(event) => handleSpeedPointerDown(event, clip)} onPointerMove={handleSpeedPointerMove} onPointerUp={(event) => finishSpeedPointer(event)} onPointerCancel={(event) => finishSpeedPointer(event, true)} />
+                    const speed = speedPreview?.speed ?? clip.speed ?? 1
+                    return <span className="timeline-speed-bar" style={{ left: 0, right: 0 }} title="拖动speedbar两端，直接调整片段长度和速度">
+                      <span className="timeline-speed-handle left" onPointerDown={(event) => handleSpeedPointerDown(event, clip, 'left')} onPointerMove={handleSpeedPointerMove} onPointerUp={(event) => finishSpeedPointer(event)} onPointerCancel={(event) => finishSpeedPointer(event, true)} />
                       <span className="timeline-speed-value">{Math.round(speed * 100)}%</span>
-                      <span className="timeline-speed-handle right" onPointerDown={(event) => handleSpeedPointerDown(event, clip)} onPointerMove={handleSpeedPointerMove} onPointerUp={(event) => finishSpeedPointer(event)} onPointerCancel={(event) => finishSpeedPointer(event, true)} />
+                      <span className="timeline-speed-handle right" onPointerDown={(event) => handleSpeedPointerDown(event, clip, 'right')} onPointerMove={handleSpeedPointerMove} onPointerUp={(event) => finishSpeedPointer(event)} onPointerCancel={(event) => finishSpeedPointer(event, true)} />
                     </span>
                   })()}
                   {selectedId === clip.id && <><span className="timeline-trim-handle left" data-edge="left" aria-label="拖动调整片段入点" /><span className="timeline-trim-handle right" data-edge="right" aria-label="拖动调整片段出点" /></>}
