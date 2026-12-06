@@ -6,6 +6,7 @@ import subprocess
 import uuid
 from fractions import Fraction
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, BackgroundTasks, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
@@ -104,6 +105,10 @@ class EditingExportRequest(BaseModel):
     resolution: str = "source"
     quality: str = "high"
     frame_rate: float = 24
+
+
+class CleanupUnusedMediaRequest(BaseModel):
+    protected_asset_ids: list[str] = Field(default_factory=list)
 
 
 def _run_editing_export(export_id: str, request_data: dict):
@@ -405,3 +410,97 @@ async def list_generated_media():
 
     assets.sort(key=lambda asset: asset["modified_at"], reverse=True)
     return {"success": True, "assets": assets[:500]}
+
+
+@router.post("/api/editing-media/cleanup-unused")
+async def cleanup_unused_editing_media(request: CleanupUnusedMediaRequest):
+    """Delete account uploads not referenced by any saved editing project."""
+    user = REQUEST_USER.get() or {}
+    account_root = user_cache_root().resolve()
+    upload_root = (account_root / "editPanel" / "uploads").resolve()
+    project_roots = [(account_root / "editPanel" / "jsons").resolve()]
+    if user.get("role") == "admin":
+        # Admins can still load legacy project JSON files from this shared folder.
+        project_roots.append((Path(PROJECT_FILE_PATH) / "editPanel" / "jsons").resolve())
+
+    def is_within(path: Path, root: Path) -> bool:
+        try:
+            path.relative_to(root)
+            return True
+        except ValueError:
+            return False
+
+    def resolve_upload_reference(value) -> Path | None:
+        if not isinstance(value, str) or not value.strip():
+            return None
+        raw = urlsplit(value.strip()).path
+        if raw.startswith("/static/projects/"):
+            raw = raw[len("/static/projects/"):]
+        candidate = resolve_cache_path(raw).resolve()
+        return candidate if is_within(candidate, upload_root) else None
+
+    referenced: set[Path] = set()
+    project_count = 0
+    app_root = Path(PROJECT_FILE_PATH).resolve()
+    for project_root in project_roots:
+        if not is_within(project_root, app_root) or not project_root.exists():
+            continue
+        for project_file in project_root.glob("*.json"):
+            try:
+                project_data = json.loads(project_file.read_text(encoding="utf-8"))
+            except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+                # Fail closed so a damaged project can never cause its media to be removed.
+                raise HTTPException(status_code=409, detail=f"无法读取项目文件 {project_file.name}，已取消清理") from exc
+            project_count += 1
+
+            def collect_references(value):
+                if isinstance(value, dict):
+                    for key, child in value.items():
+                        if key in {"assetId", "asset_id", "src", "url"}:
+                            resolved = resolve_upload_reference(child)
+                            if resolved:
+                                referenced.add(resolved)
+                        collect_references(child)
+                elif isinstance(value, list):
+                    for child in value:
+                        collect_references(child)
+
+            collect_references(project_data)
+
+    # Protect assets on the active unsaved timeline as well.
+    for asset_id in request.protected_asset_ids[:5000]:
+        resolved = resolve_upload_reference(asset_id)
+        if resolved:
+            referenced.add(resolved)
+
+    supported = {".mp4", ".webm", ".mov", ".mkv", ".png", ".jpg", ".jpeg", ".webp", ".wav", ".mp3", ".flac", ".m4a", ".ogg"}
+    if not upload_root.exists():
+        return {"success": True, "deleted_count": 0, "deleted_bytes": 0, "kept_count": 0, "project_count": project_count}
+
+    deleted_count = 0
+    deleted_bytes = 0
+    kept_count = 0
+    for media_path in upload_root.rglob("*"):
+        if media_path.is_symlink() or not media_path.is_file() or media_path.suffix.lower() not in supported:
+            continue
+        resolved = media_path.resolve()
+        if not is_within(resolved, upload_root):
+            continue
+        if resolved in referenced:
+            kept_count += 1
+            continue
+        try:
+            deleted_bytes += media_path.stat().st_size
+            media_path.unlink()
+            deleted_count += 1
+        except OSError as exc:
+            logger.warning("[API] Could not remove unused editing media %s: %s", media_path, exc)
+
+    for directory in sorted((path for path in upload_root.rglob("*") if path.is_dir() and not path.is_symlink()), key=lambda path: len(path.parts), reverse=True):
+        try:
+            directory.rmdir()
+        except OSError:
+            pass
+
+    return {"success": True, "deleted_count": deleted_count, "deleted_bytes": deleted_bytes,
+            "kept_count": kept_count, "project_count": project_count}

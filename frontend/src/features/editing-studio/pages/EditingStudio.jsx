@@ -1,4 +1,4 @@
-import { RefreshCw } from 'lucide-react'
+import { Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import axios from 'axios'
 import ClipPropertiesPanel from '../components/ClipPropertiesPanel'
@@ -39,6 +39,10 @@ export default function EditingStudio() {
   const [zoomPercent, setZoomPercent] = useState(66.67)
   const [currentProject, setCurrentProject] = useState(() => localStorage.getItem('ai-image-video-generator:editing-studio:current-project') || '')
   const [exportOpen, setExportOpen] = useState(false)
+  const [cleanupOpen, setCleanupOpen] = useState(false)
+  const [cleanupBusy, setCleanupBusy] = useState(false)
+  const [cleanupResult, setCleanupResult] = useState(null)
+  const [cleanupError, setCleanupError] = useState('')
   const {
     library, clips, tracks, addTrack, removeTrack, selected, selectedId, selectedIds, playhead, setPlayhead, playing, setPlaying,
     frameRate, setProjectFrameRate,
@@ -111,13 +115,29 @@ export default function EditingStudio() {
     localStorage.removeItem('ai-image-video-generator:editing-studio:current-project')
   }
 
+  const cleanupUnusedMedia = async () => {
+    setCleanupBusy(true)
+    setCleanupError('')
+    try {
+      const response = await axios.post('/api/editing-media/cleanup-unused', {
+        protected_asset_ids: clips.map((clip) => clip.assetId).filter(Boolean),
+      })
+      setCleanupResult(response.data)
+      await loadLibrary()
+    } catch (error) {
+      setCleanupError(error.response?.data?.detail || error.message || '清理素材失败')
+    } finally {
+      setCleanupBusy(false)
+    }
+  }
+
   return (
     <main className="editing-studio">
       <header className="editing-toolbar">
         <EditingProjectBar currentName={currentProject} onNameChange={setCurrentProject} onSave={saveProject} onLoad={openProject} onDelete={deleteProject} onRefreshProject={refreshProject} frameRate={frameRate} onFrameRateChange={setProjectFrameRate} />
         <div className="editing-toolbar-actions">
-          <button className="edit-tool-button" onClick={loadLibrary}><RefreshCw size={15} />刷新素材</button>
           <button className="edit-export-button" disabled={!clips.length} onClick={() => setExportOpen(true)}>导出视频</button>
+          <button className="edit-tool-button" onClick={() => { setCleanupResult(null); setCleanupError(''); setCleanupOpen(true) }} title="清理没有被时间线项目引用的素材"><Trash2 size={15} />清理素材</button>
         </div>
       </header>
 
@@ -207,6 +227,23 @@ export default function EditingStudio() {
         style={{ height: timelineHeight }}
       />
       {exportOpen && <ExportDialog clips={clips} frameRate={frameRate || 24} onClose={() => setExportOpen(false)} />}
+      {cleanupOpen && <div className="editing-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !cleanupBusy) setCleanupOpen(false) }}>
+        <section className="editing-export-dialog editing-cleanup-dialog" role="dialog" aria-modal="true" aria-labelledby="cleanup-media-title">
+          <header><strong id="cleanup-media-title">清理素材</strong></header>
+          {cleanupResult ? <>
+            <p>清理完成：删除 {cleanupResult.deleted_count} 个未使用素材，保留 {cleanupResult.kept_count} 个被项目引用或当前时间线使用的素材。</p>
+            <footer><button className="edit-tool-button" onClick={() => setCleanupOpen(false)}>关闭</button></footer>
+          </> : <>
+            <p>此操作会删除所有跟时间线项目无关的素材，是否确认</p>
+            <p className="export-hint">会检查此帐号已保存的全部剪辑台项目，并保护当前未保存时间线正在使用的素材。</p>
+            {cleanupError && <div className="edit-error">{cleanupError}</div>}
+            <footer>
+              <button className="edit-tool-button" disabled={cleanupBusy} onClick={() => setCleanupOpen(false)}>取消</button>
+              <button className="edit-export-button" disabled={cleanupBusy} onClick={cleanupUnusedMedia}>{cleanupBusy ? '正在清理…' : '确认清理'}</button>
+            </footer>
+          </>}
+        </section>
+      </div>}
     </main>
   )
 }
