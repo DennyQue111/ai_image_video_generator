@@ -2,9 +2,47 @@ import { Film, Music2, Pause, Play, Shrink, Maximize2, Plus, Minus, SlidersHoriz
 import { useEffect, useRef, useState } from 'react'
 import { formatTime, formatTimecode } from '../utils/format'
 import { getClipTimelineDuration } from '../utils/retime'
+import { subscribeToWaveform } from '../utils/waveformCache'
 
 const MIN_PPS = 18
 const MAX_PPS = 180
+
+function AudioWaveform({ clip }) {
+  const [waveformUrl, setWaveformUrl] = useState(null)
+  const [waveformStatus, setWaveformStatus] = useState(clip.assetId ? 'queued' : 'no_audio')
+  const sourceSpan = Math.max(0.001, Number(clip.end) - Number(clip.start))
+  const sourceDuration = Math.max(sourceSpan, Number(clip.sourceDuration) || Number(clip.end) || sourceSpan)
+
+  useEffect(() => {
+    let active = true
+    setWaveformUrl(null)
+    setWaveformStatus(clip.assetId ? 'queued' : 'no_audio')
+    const request = subscribeToWaveform(clip.assetId, (status) => { if (active) setWaveformStatus(status) })
+    request.promise.then((result) => {
+      if (!active) return
+      setWaveformUrl(result.url)
+      setWaveformStatus(result.status)
+    }).catch(() => { if (active) setWaveformStatus('failed') })
+    return () => { active = false; request.unsubscribe() }
+  }, [clip.assetId])
+
+  return <>
+    {waveformUrl && <img
+      className="timeline-audio-wave"
+      src={waveformUrl}
+      alt=""
+      aria-hidden="true"
+      draggable="false"
+      style={{
+        left: `${-(Number(clip.start) || 0) / sourceSpan * 100}%`,
+        width: `${sourceDuration / sourceSpan * 100}%`,
+      }}
+    />}
+    {!waveformUrl && <span className={`timeline-audio-wave-status ${waveformStatus}`} title={waveformStatus === 'failed' ? '波形生成失败，请检查后端 FFmpeg 日志' : ''}>
+      {waveformStatus === 'queued' || waveformStatus === 'processing' ? '波形生成中…' : waveformStatus === 'no_audio' ? '无音轨' : '波形生成失败'}
+    </span>}
+  </>
+}
 
 export default function TimelinePanel({ clips, tracks, selectedId, selectedIds = [], activeClipId, playhead, totalDuration, onSelectClip, onSelectClips, onClearSelection, onSetPlayhead, onMoveClip, onTrimClip, onSetClipSpeed, onResizeClipWithSpeed, onSeparateAudio, onAddTrack, onRemoveTrack, playing, onTogglePlayback, compactClips, onToggleCompact, zoomPercent, onZoomChange, style, frameRate = 24, onNudgePlayhead, onNudgeClip }) {
   const scrubPointerId = useRef(null)
@@ -341,11 +379,11 @@ export default function TimelinePanel({ clips, tracks, selectedId, selectedIds =
                     onSelectClip(clip.id, event.shiftKey)
                   }}
                   data-clip-id={clip.id}
-                  className={`timeline-clip ${selectedIds.includes(clip.id) || selectedId === clip.id ? 'selected' : ''} ${activeClipId === clip.id ? 'under-playhead' : ''}`}
+                  className={`timeline-clip ${clip.type === 'audio' ? 'audio-clip' : ''} ${selectedIds.includes(clip.id) || selectedId === clip.id ? 'selected' : ''} ${activeClipId === clip.id ? 'under-playhead' : ''}`}
                   style={{ width, left: ((speedPreview?.timelineStart ?? clip.timelineStart) + leftDelta) * pixelsPerSecond }}
                   title={clip.name}
                 >
-                  {clip.type === 'audio' ? <><span className="timeline-audio-wave" aria-hidden="true">▂▅▃▇▅▂▆▄▇▃▅▂▆▃▇▄▅▂▆▃▇▅▂▆▄▇▃▅▂</span><span className="timeline-clip-label">{clip.name}</span></> : <><span className="timeline-clip-thumb">{clip.type === 'video' ? <video src={clip.src} muted preload="metadata" /> : <img src={clip.src} alt="" />}</span><span className="timeline-clip-label">{clip.name}</span></>}
+                  {clip.type === 'audio' ? <><AudioWaveform clip={clip} /><span className="timeline-clip-label">{clip.name}</span></> : <><span className="timeline-clip-thumb">{clip.type === 'video' ? <video src={clip.src} muted preload="metadata" /> : <img src={clip.src} alt="" />}</span><span className="timeline-clip-label">{clip.name}</span></>}
                   <span className="timeline-clip-duration">{formatTime(speedPreview?.timelineDuration ?? baseDuration)}</span>
                   {speedBarClipId === clip.id && (() => {
                     const speed = speedPreview?.speed ?? clip.speed ?? 1

@@ -1,9 +1,12 @@
 """剪辑台 API：导入素材、素材库、帧率读取与时间线导出。"""
 import json
+import hashlib
 import logging
 import shutil
 import subprocess
+import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -19,6 +22,9 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 _EDITING_EXPORTS = {}
 _TIMELINE_FLOAT_EPSILON = 1e-9
+_WAVEFORM_JOBS = {}
+_WAVEFORM_JOBS_LOCK = threading.Lock()
+_WAVEFORM_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="editing-waveform")
 
 
 def _atempo_chain(speed: float) -> str:
@@ -109,6 +115,10 @@ class EditingExportRequest(BaseModel):
 
 class CleanupUnusedMediaRequest(BaseModel):
     protected_asset_ids: list[str] = Field(default_factory=list)
+
+
+class WaveformRequest(BaseModel):
+    asset_id: str
 
 
 def _run_editing_export(export_id: str, request_data: dict):
@@ -315,6 +325,113 @@ async def get_editing_media_frame_rate(asset_id: str):
     except Exception as exc:
         logger.warning("Unable to read editing media frame rate for %s: %s", asset_id, exc)
         return {"success": True, "fps": None}
+
+
+def _set_waveform_job(job_key: str, **patch):
+    with _WAVEFORM_JOBS_LOCK:
+        state = _WAVEFORM_JOBS.get(job_key)
+        if state:
+            state.update(patch)
+
+
+def _generate_waveform_job(job_key: str, asset_id: str, media_path: Path, waveform_path: Path):
+    """Decode and render a waveform on a small dedicated worker pool."""
+    try:
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            _set_waveform_job(job_key, status="failed", error="未找到 FFmpeg")
+            return
+        ffprobe = shutil.which("ffprobe")
+        if ffprobe:
+            probe = subprocess.run(
+                [ffprobe, "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=index", "-of", "csv=p=0", str(media_path)],
+                capture_output=True, text=True, timeout=30, check=False,
+            )
+            if probe.returncode == 0 and not probe.stdout.strip():
+                _set_waveform_job(job_key, status="no_audio")
+                return
+        result = subprocess.run(
+            [ffmpeg, "-hide_banner", "-loglevel", "error", "-i", str(media_path),
+             "-filter_complex", "[0:a:0]aformat=channel_layouts=mono,showwavespic=s=2400x56:colors=0x86efac:scale=sqrt:draw=full:filter=peak[wave]",
+             "-map", "[wave]", "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "pipe:1"],
+            capture_output=True, timeout=300, check=False,
+        )
+        if result.returncode != 0 or not result.stdout:
+            detail = result.stderr.decode("utf-8", errors="replace")[-600:]
+            if "matches no streams" in detail or "does not contain any stream" in detail:
+                _set_waveform_job(job_key, status="no_audio")
+                return
+            logger.warning("Unable to generate waveform for %s: %s", asset_id, detail)
+            _set_waveform_job(job_key, status="failed", error="无法读取此素材的音轨")
+            return
+        waveform_path.write_bytes(result.stdout)
+        _set_waveform_job(job_key, status="ready", error=None)
+    except subprocess.TimeoutExpired:
+        logger.warning("Waveform generation timed out for %s", asset_id)
+        _set_waveform_job(job_key, status="failed", error="音频波形生成超时")
+    except OSError:
+        logger.exception("Unable to generate waveform for %s", asset_id)
+        _set_waveform_job(job_key, status="failed", error="音频波形生成失败")
+
+
+@router.post("/api/editing-media/waveform-jobs")
+async def start_editing_media_waveform(request: WaveformRequest):
+    """Queue waveform creation and return immediately so media decode never blocks API work."""
+    upload_root = (user_cache_root() / "editPanel" / "uploads").resolve()
+    media_path = resolve_cache_path(request.asset_id).resolve()
+    try:
+        media_path.relative_to(upload_root)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="素材不存在") from exc
+    if not media_path.is_file():
+        raise HTTPException(status_code=404, detail="素材不存在")
+
+    stat = media_path.stat()
+    cache_key = hashlib.sha256(
+        f"{media_path.relative_to(upload_root).as_posix()}:{stat.st_size}:{stat.st_mtime_ns}".encode("utf-8")
+    ).hexdigest()
+    owner_id = user_cache_root().name
+    cache_root = user_cache_root() / "editPanel" / "waveforms"
+    cache_root.mkdir(parents=True, exist_ok=True)
+    waveform_path = cache_root / f"{cache_key}.png"
+    waveform_url = f"/api/editing-media/waveforms/{cache_key}.png"
+    if waveform_path.is_file():
+        return {"status": "ready", "waveform_url": waveform_url}
+
+    job_key = f"{owner_id}:{cache_key}"
+    with _WAVEFORM_JOBS_LOCK:
+        current = _WAVEFORM_JOBS.get(job_key)
+        if not current or current.get("status") in {"failed", "no_audio"}:
+            _WAVEFORM_JOBS[job_key] = {"status": "processing", "user_id": owner_id, "error": None}
+            _WAVEFORM_EXECUTOR.submit(_generate_waveform_job, job_key, request.asset_id, media_path, waveform_path)
+    return {"status": "processing", "job_id": cache_key}
+
+
+@router.get("/api/editing-media/waveform-jobs/{waveform_id}")
+async def get_editing_media_waveform_job(waveform_id: str):
+    if len(waveform_id) != 64 or any(char not in "0123456789abcdef" for char in waveform_id):
+        raise HTTPException(status_code=404, detail="波形任务不存在")
+    owner_id = user_cache_root().name
+    job_key = f"{owner_id}:{waveform_id}"
+    with _WAVEFORM_JOBS_LOCK:
+        state = _WAVEFORM_JOBS.get(job_key)
+        if not state or state.get("user_id") != owner_id:
+            raise HTTPException(status_code=404, detail="波形任务不存在")
+        result = dict(state)
+    if result["status"] == "ready":
+        result["waveform_url"] = f"/api/editing-media/waveforms/{waveform_id}.png"
+    result.pop("user_id", None)
+    return result
+
+
+@router.get("/api/editing-media/waveforms/{waveform_id}.png")
+async def get_editing_media_waveform_image(waveform_id: str):
+    if len(waveform_id) != 64 or any(char not in "0123456789abcdef" for char in waveform_id):
+        raise HTTPException(status_code=404, detail="波形图片不存在")
+    waveform_path = user_cache_root() / "editPanel" / "waveforms" / f"{waveform_id}.png"
+    if not waveform_path.is_file():
+        raise HTTPException(status_code=404, detail="波形图片不存在")
+    return FileResponse(waveform_path, media_type="image/png", headers={"Cache-Control": "private, max-age=86400"})
 
 
 @router.post("/api/editing-exports")
