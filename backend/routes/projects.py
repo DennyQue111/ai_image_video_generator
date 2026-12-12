@@ -47,8 +47,37 @@ class SaveEditingProjectRequest(BaseModel):
     timebase: str = "seconds"
 
 
+class SaveVfxProjectRequest(BaseModel):
+    name: str
+    nodes: list = Field(default_factory=list)
+    edges: list = Field(default_factory=list)
+    duration_frames: int = 120
+    frame_rate: float = 24
+
+
 def _editing_path(name: str, user_id: str) -> Path:
     return _user_dir(user_id, "editPanel") / f"{_safe_name(name)}.json"
+
+
+def _vfx_path(name: str, user_id: str) -> Path:
+    return _user_dir(user_id, "vfx") / f"{_safe_name(name)}.json"
+
+
+@router.post("/api/vfx-projects/save")
+async def save_vfx_project(request: SaveVfxProjectRequest, user=Depends(current_user)):
+    name = _safe_name(request.name)
+    saved_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    data = {
+        "name": name,
+        "version": 1,
+        "saved_at": saved_at,
+        "nodes": request.nodes,
+        "edges": request.edges,
+        "duration_frames": max(1, min(2400, request.duration_frames)),
+        "frame_rate": max(1, min(120, request.frame_rate)),
+    }
+    _vfx_path(name, user["id"]).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {"success": True, "name": name, "filename": f"{name}.json", "updated_at": saved_at}
 
 
 @router.get("/api/editing-projects")

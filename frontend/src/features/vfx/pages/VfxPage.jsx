@@ -13,7 +13,7 @@ import ReactFlow, {
 import * as THREE from 'three'
 import { FontLoader } from 'three/examples/jsm/loaders/FontLoader.js'
 import { TextGeometry } from 'three/examples/jsm/geometries/TextGeometry.js'
-import { Box, Zap, Move, Pause, Play, RotateCw, Scaling, Sparkles, Trash2, Type, KeyRound, Circle } from 'lucide-react'
+import { Box, Zap, Move, Pause, Play, RotateCw, Scaling, Sparkles, Trash2, Type, KeyRound, Circle, Save } from 'lucide-react'
 import 'reactflow/dist/style.css'
 import './VfxPage.css'
 
@@ -364,6 +364,8 @@ export default function VfxPage() {
   const [edges, setEdges, onEdgesChange] = useEdgesState(initialEdges)
   const [selectedId, setSelectedId] = useState('text-1')
   const [projectName, setProjectName] = useState('复生协议 · 标题动画')
+  const [saveStatus, setSaveStatus] = useState('')
+  const [saving, setSaving] = useState(false)
   const [duration, setDuration] = useState(120)
   const [durationDraft, setDurationDraft] = useState('120')
   const [frameRate, setFrameRate] = useState(24)
@@ -431,6 +433,26 @@ export default function VfxPage() {
   }
 
   const updateNode = (id, patch) => setNodes((items) => items.map((node) => node.id === id ? { ...node, data: { ...node.data, ...patch } } : node))
+  const saveProject = async () => {
+    const name = projectName.trim()
+    if (!name || saving) { setSaveStatus('请输入项目名称'); return }
+    setSaving(true)
+    setSaveStatus('正在保存…')
+    try {
+      const response = await axios.post('/api/vfx-projects/save', {
+        name,
+        nodes: nodes.map(({ selected: _selected, dragging: _dragging, ...node }) => node),
+        edges,
+        duration_frames: duration,
+        frame_rate: frameRate,
+      })
+      setSaveStatus(`已保存：${response.data.filename}`)
+    } catch (error) {
+      setSaveStatus(error.response?.data?.detail || error.message || '保存失败')
+    } finally {
+      setSaving(false)
+    }
+  }
   const renderCanvasFrame = (canvas, frame) => {
     const context = canvas.getContext('2d')
     context.clearRect(0, 0, canvas.width, canvas.height)
@@ -561,7 +583,7 @@ export default function VfxPage() {
 
   return <main className="vfx-page">
     <header className="vfx-header">
-      <div><Sparkles size={19} /><input className="vfx-project-name" aria-label="项目名称" value={projectName} onChange={(event) => setProjectName(event.target.value)} /><span>连接节点，组合视觉效果</span></div>
+      <div className="vfx-project-title"><Sparkles size={19} /><input className="vfx-project-name" aria-label="项目名称" value={projectName} onChange={(event) => setProjectName(event.target.value)} /><button className="vfx-save-button" onClick={saveProject} disabled={saving}><Save size={14} />{saving ? '保存中…' : '保存'}</button><span>{saveStatus || '连接节点，组合视觉效果'}</span></div>
       <span className="vfx-header-caption">节点合成 · 帧动画</span>
     </header>
     <div className="vfx-workspace">

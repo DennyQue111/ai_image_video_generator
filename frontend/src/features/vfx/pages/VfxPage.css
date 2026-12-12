@@ -4,6 +4,9 @@
 .vfx-header strong { color: #e2e8f0; font-size: 13px; }
 .vfx-header span { color: #8291a9; font-size: 11px; }
 .vfx-project-name { width: 230px; padding: 5px 7px; color: #e2e8f0; background: #0b1120; border: 1px solid #34415a; border-radius: 4px; font-size: 12px; }
+.vfx-project-title { min-width: 0; }
+.vfx-save-button { display: inline-flex; align-items: center; gap: 5px; padding: 5px 9px; color: #e0e7ff; background: #28234a; border: 1px solid #6254a8; border-radius: 4px; cursor: pointer; font-size: 10px; }
+.vfx-save-button:disabled { opacity: .6; cursor: wait; }
 .vfx-header button, .vfx-node-library button, .vfx-section-title button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding: 6px 10px; color: #dbeafe; background: #1a2940; border: 1px solid #354763; border-radius: 5px; cursor: pointer; }
 .vfx-header button:disabled { opacity: .55; cursor: wait; }
 .vfx-workspace { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 330px; }
