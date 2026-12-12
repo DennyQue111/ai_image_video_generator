@@ -7,6 +7,8 @@
 .vfx-project-title { min-width: 0; }
 .vfx-save-button { display: inline-flex; align-items: center; gap: 5px; padding: 5px 9px; color: #e0e7ff; background: #28234a; border: 1px solid #6254a8; border-radius: 4px; cursor: pointer; font-size: 10px; }
 .vfx-save-button:disabled { opacity: .6; cursor: wait; }
+.vfx-header .vfx-history-button { width: 27px; height: 27px; padding: 4px; color: #c4b5fd; }
+.vfx-header .vfx-history-button:disabled { opacity: .35; cursor: default; }
 .vfx-header button, .vfx-node-library button, .vfx-section-title button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding: 6px 10px; color: #dbeafe; background: #1a2940; border: 1px solid #354763; border-radius: 5px; cursor: pointer; }
 .vfx-header button:disabled { opacity: .55; cursor: wait; }
 .vfx-workspace { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 330px; }
@@ -54,8 +56,16 @@
 .vfx-selection-vfxMask span { color: #1c1400; background: #facc15; }
 .vfx-selection-vfxLightning { border: 1px dashed #67e8f9; outline: 1px solid #cffafe; background: #22d3ee13; }
 .vfx-selection-vfxLightning span { color: #06212a; background: #67e8f9; }
-.vfx-mask-overlay { position: absolute; inset: 0; z-index: 4; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
-.vfx-mask-overlay path { fill: none; stroke: #facc15; stroke-width: 1.5; stroke-dasharray: 2 1; vector-effect: non-scaling-stroke; }
+.vfx-mask-overlay, .vfx-lightning-overlay { position: absolute; inset: 0; z-index: 6; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.vfx-mask-overlay.is-editing, .vfx-lightning-overlay { pointer-events: auto; touch-action: none; }
+.vfx-mask-path { fill: #facc1522; stroke: #facc15; stroke-width: 2; stroke-dasharray: 7 4; vector-effect: non-scaling-stroke; cursor: move; pointer-events: visiblePainted; }
+.vfx-mask-point { fill: #facc15; stroke: #fff7cc; stroke-width: 2; vector-effect: non-scaling-stroke; cursor: grab; pointer-events: all; }
+.vfx-mask-label, .vfx-lightning-overlay text { fill: #fff3b0; paint-order: stroke; stroke: #111827; stroke-width: 3px; stroke-linejoin: round; font-size: 13px; pointer-events: none; }
+.vfx-lightning-overlay circle { fill: #67e8f9; stroke: #ecfeff; stroke-width: 2; vector-effect: non-scaling-stroke; cursor: move; }
+.vfx-lightning-overlay path { fill: none; stroke: #ecfeff; stroke-width: 1; vector-effect: non-scaling-stroke; pointer-events: none; }
+.vfx-mask-tools { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: #9aa9bf; font-size: 10px; }
+.vfx-mask-tools button { padding: 5px 8px; color: #fef3c7; background: #3b321c; border: 1px solid #8a6d23; border-radius: 4px; cursor: pointer; font-size: 10px; }
+.vfx-mask-tools button:disabled { opacity: .45; cursor: not-allowed; }
 .vfx-preview-screen .vfx-webgl-stage { aspect-ratio: 16 / 9; }
 .vfx-webgl-stage:empty::after { content: '连接文字到合成输出以预览'; display: grid; place-items: center; height: 100%; color: #8291a9; font-size: 10px; }
 .vfx-preview-stage { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; padding: 12px; box-sizing: border-box; text-align: center; white-space: pre-wrap; overflow-wrap: anywhere; }
