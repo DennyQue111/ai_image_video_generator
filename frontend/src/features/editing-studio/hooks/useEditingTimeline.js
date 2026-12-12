@@ -122,14 +122,17 @@ export function useEditingTimeline() {
   const activeInfo = useMemo(() => {
     // The preview displays the picture track. Detached audio can overlap it in
     // time, but must never take over the visual preview selection.
-    const sorted = clips.filter((item) => item.type !== 'audio').sort((a, b) => a.timelineStart - b.timelineStart)
-    const clip = sorted.find((item) => playhead >= item.timelineStart && playhead < item.timelineStart + getClipTimelineDuration(item))
-      || (playhead >= totalDuration && sorted.at(-1))
+    const videoTrackOrder = new Map(tracks.filter((track) => track.type === 'video').map((track, index) => [track.id, index]))
+    const activeVideos = clips.filter((item) => item.type === 'video' && playhead >= item.timelineStart && playhead < item.timelineStart + getClipTimelineDuration(item))
+    // The first video track is visually highest in the timeline UI. When clips
+    // overlap, the uppermost active track must supply the timeline preview.
+    const clip = activeVideos.sort((a, b) => (videoTrackOrder.get(a.trackId) ?? Number.MAX_SAFE_INTEGER) - (videoTrackOrder.get(b.trackId) ?? Number.MAX_SAFE_INTEGER) || b.timelineStart - a.timelineStart)[0]
+      || (playhead >= totalDuration ? clips.filter((item) => item.type === 'video').sort((a, b) => (videoTrackOrder.get(a.trackId) ?? Number.MAX_SAFE_INTEGER) - (videoTrackOrder.get(b.trackId) ?? Number.MAX_SAFE_INTEGER)).at(0) : null)
     if (!clip) return null
     const duration = getClipTimelineDuration(clip)
     const offset = Math.max(0, Math.min(duration, playhead - clip.timelineStart))
     return { clip, timelineStart: clip.timelineStart, sourceTime: getClipSourceTime(clip, offset), playbackRate: getClipSpeedAt(clip) }
-  }, [clips, playhead, totalDuration])
+  }, [clips, tracks, playhead, totalDuration])
 
   useEffect(() => {
     localStorage.setItem(PROJECT_KEY, JSON.stringify(clips.filter((clip) => !clip.temporary)))

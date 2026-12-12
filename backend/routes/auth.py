@@ -157,7 +157,7 @@ async def list_users(user=Depends(current_session_user)):
 
 @router.get("/permissions")
 async def get_permissions(user=Depends(current_session_user)):
-    pages = ("free_canvas", "shot_breakdown", "editing")
+    pages = ("free_canvas", "shot_breakdown", "editing", "vfx")
     return {"permissions": {page: user["role"] == "admin" or user_can_access_page(user["id"], page) for page in pages}}
 
 
@@ -165,7 +165,7 @@ async def get_permissions(user=Depends(current_session_user)):
 async def set_user_permissions(user_id: str, request: PagePermissions, user=Depends(current_session_user)):
     if user["role"] != "admin":
         raise HTTPException(status_code=403, detail="只有管理员可以修改页面权限")
-    allowed = {"free_canvas", "shot_breakdown", "editing"}
+    allowed = {"free_canvas", "shot_breakdown", "editing", "vfx"}
     if set(request.permissions) - allowed:
         raise HTTPException(status_code=400, detail="包含未知页面权限")
     with _connect() as db:
@@ -185,5 +185,5 @@ async def get_user_permissions(user_id: str, user=Depends(current_session_user))
         exists = db.execute("SELECT 1 FROM users WHERE id=?", (user_id,)).fetchone()
     if not exists:
         raise HTTPException(status_code=404, detail="账号不存在")
-    pages = ("free_canvas", "shot_breakdown", "editing")
+    pages = ("free_canvas", "shot_breakdown", "editing", "vfx")
     return {"permissions": {page: user_can_access_page(user_id, page) for page in pages}}

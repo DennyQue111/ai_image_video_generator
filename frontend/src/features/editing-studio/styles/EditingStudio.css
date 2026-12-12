@@ -537,6 +537,34 @@
   min-height: 0;
   overflow: auto;
 }
+.edit-vfx-panel { display: flex; flex-direction: column; min-height: 0; height: 100%; color: #dbe5f5; background: #0b1120; }
+.edit-vfx-toolbar { display: flex; justify-content: space-between; align-items: center; padding: 8px 10px; border-bottom: 1px solid #273149; font-size: 11px; }
+.edit-vfx-toolbar span, .edit-vfx-toolbar button { display: inline-flex; gap: 6px; align-items: center; }
+.edit-vfx-toolbar button, .edit-vfx-inspector-title button { color: #cbd5e1; background: #19243a; border: 1px solid #33415b; border-radius: 4px; padding: 5px 8px; cursor: pointer; }
+.edit-vfx-canvas { position: relative; flex: 1 1 180px; min-height: 170px; overflow: auto; background: #0b1120; }
+.edit-vfx-grid { position: absolute; inset: 0; min-width: 420px; background-image: radial-gradient(#34415a 1px, transparent 1px); background-size: 16px 16px; opacity: .5; }
+.edit-vfx-node, .edit-vfx-output { position: absolute; z-index: 1; width: 176px; border: 1px solid #3b4b67; border-radius: 6px; background: #151f32; box-shadow: 0 5px 18px #0007; touch-action: none; }
+.edit-vfx-node.selected { border-color: #60a5fa; box-shadow: 0 0 0 1px #60a5fa55, 0 5px 18px #0008; }
+.edit-vfx-node header, .edit-vfx-output header { display: flex; align-items: center; gap: 6px; padding: 7px 8px; background: #202d44; border-radius: 5px 5px 0 0; font-size: 11px; cursor: grab; }
+.edit-vfx-node header span { margin-left: auto; color: #8493ad; }
+.edit-vfx-node-port { display: flex; align-items: center; gap: 7px; padding: 7px 8px; color: #9eacc2; font-size: 10px; }
+.edit-vfx-node-port i { width: 8px; height: 8px; border: 1px solid #67e8f9; border-radius: 50%; background: #0b1120; }
+.edit-vfx-node-port.output { justify-content: flex-end; color: #c4b5fd; }
+.edit-vfx-node-port.output i { border-color: #a78bfa; }
+.edit-vfx-wire { position: absolute; left: 172px; top: 37px; width: 86px; height: 45px; overflow: visible; pointer-events: none; }
+.edit-vfx-wire path { fill: none; stroke: #8b9bb5; stroke-width: 2; }
+.edit-vfx-output { left: 270px; top: 68px; width: 132px; }
+.edit-vfx-inspector { padding: 9px 10px; border-top: 1px solid #273149; display: flex; flex-direction: column; gap: 9px; }
+.edit-vfx-inspector-title { display: flex; justify-content: space-between; align-items: center; font-size: 11px; }
+.edit-vfx-inspector label { display: flex; flex-direction: column; gap: 5px; color: #94a3b8; font-size: 10px; }
+.edit-vfx-inspector textarea, .edit-vfx-inspector input:not([type="range"]), .edit-vfx-inspector select { width: 100%; box-sizing: border-box; color: #e2e8f0; background: #111a2a; border: 1px solid #34415a; border-radius: 4px; padding: 6px; font: inherit; }
+.edit-vfx-inspector textarea { min-height: 46px; resize: vertical; }
+.edit-vfx-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.edit-vfx-fields input[type="color"] { height: 29px; padding: 2px !important; }
+.edit-vfx-preview { padding: 9px 10px; border-top: 1px solid #273149; }
+.edit-vfx-preview-label { margin-bottom: 7px; color: #9eacc2; font-size: 10px; }
+.edit-vfx-preview-frame { aspect-ratio: 16 / 9; display: flex; align-items: center; justify-content: center; overflow: hidden; background: linear-gradient(135deg, #172a45, #34234f 58%, #112838); border: 1px solid #34415a; border-radius: 4px; text-align: center; white-space: pre-wrap; overflow-wrap: anywhere; }
+.edit-vfx-preview small { display: block; margin-top: 6px; color: #77869f; font-size: 9px; line-height: 1.4; }
 .edit-selected-name {
   display: flex;
   gap: 7px;

@@ -7,6 +7,7 @@ import '../features/free-canvas/styles/Canvas.css'
 const FreeCanvas = lazy(() => import('../features/free-canvas/pages/FreeCanvas'))
 const ProjectManagement = lazy(() => import('../features/project-management/pages/ProjectManagement'))
 const EditingStudio = lazy(() => import('../features/editing-studio/pages/EditingStudio'))
+const VfxPage = lazy(() => import('../features/vfx/pages/VfxPage'))
 
 function clearWorkspaceStorage() {
   for (const key of [
@@ -59,7 +60,7 @@ function TabNav({ user, onLogout, pagePermissions }) {
   const [newUsername, setNewUsername] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [notice, setNotice] = useState('')
-  const [managedPermissions, setManagedPermissions] = useState({ free_canvas: true, shot_breakdown: true, editing: true })
+  const [managedPermissions, setManagedPermissions] = useState({ free_canvas: true, shot_breakdown: true, editing: true, vfx: true })
   const [users, setUsers] = useState([])
   const [selectedUserId, setSelectedUserId] = useState('')
   const loadKeys = async () => { try { const result = await axios.get('/api/auth/keys'); setKeys(result.data.keys || []) } catch (error) { setNotice(error.response?.data?.detail || '读取 API Key 失败') } }
@@ -104,6 +105,9 @@ function TabNav({ user, onLogout, pagePermissions }) {
       {pagePermissions?.editing && <NavLink to="/editing" className={({ isActive }) => `app-tab ${isActive ? 'active' : ''}`}>
         剪辑台
       </NavLink>}
+      {pagePermissions?.vfx && <NavLink to="/vfx" className={({ isActive }) => `app-tab ${isActive ? 'active' : ''}`}>
+        VFX
+      </NavLink>}
       <div className="app-tabnav-spacer" style={{ flex: 1 }} />
       <span className="app-user-label" style={{ color: '#cbd5e1', fontSize: 12 }}>{user.username}{user.role === 'admin' ? ' · 管理员' : ''}</span>
       <button className="app-tab" onClick={() => { setNotice(''); setCreatedKey(''); setAccountOpen(true) }}>账号 / API Key</button>
@@ -119,7 +123,7 @@ function TabNav({ user, onLogout, pagePermissions }) {
           {user.role === 'admin' && <div style={{ display: 'grid', gap: 8, borderTop: '1px solid #475569', paddingTop: 12 }}>
             <strong>页面权限</strong>
             <select value={selectedUserId} onChange={(e) => selectManagedUser(e.target.value)}><option value="">选择账号</option>{users.filter((item) => item.role !== 'admin').map((item) => <option key={item.id} value={item.id}>{item.username}</option>)}</select>
-            {selectedUserId && <><label><input type="checkbox" checked={managedPermissions.free_canvas} onChange={(e) => setManagedPermissions((p) => ({ ...p, free_canvas: e.target.checked }))} /> 自由画布</label><label><input type="checkbox" checked={managedPermissions.shot_breakdown} onChange={(e) => setManagedPermissions((p) => ({ ...p, shot_breakdown: e.target.checked }))} /> 镜头表管理</label><label><input type="checkbox" checked={managedPermissions.editing} onChange={(e) => setManagedPermissions((p) => ({ ...p, editing: e.target.checked }))} /> 剪辑台</label><button onClick={saveManagedPermissions}>保存页面权限</button></>}
+            {selectedUserId && <><label><input type="checkbox" checked={managedPermissions.free_canvas} onChange={(e) => setManagedPermissions((p) => ({ ...p, free_canvas: e.target.checked }))} /> 自由画布</label><label><input type="checkbox" checked={managedPermissions.shot_breakdown} onChange={(e) => setManagedPermissions((p) => ({ ...p, shot_breakdown: e.target.checked }))} /> 镜头表管理</label><label><input type="checkbox" checked={managedPermissions.editing} onChange={(e) => setManagedPermissions((p) => ({ ...p, editing: e.target.checked }))} /> 剪辑台</label><label><input type="checkbox" checked={managedPermissions.vfx} onChange={(e) => setManagedPermissions((p) => ({ ...p, vfx: e.target.checked }))} /> VFX</label><button onClick={saveManagedPermissions}>保存页面权限</button></>}
           </div>}
           {notice && <div>{notice}</div>}
           <small style={{ color: '#94a3b8' }}>外部 API：Flux.2 文生图 /api/v1/images，图生图 /api/v1/images/edits。使用 Authorization: Bearer &lt;API_KEY&gt;，每个 Key 每日最多 30 次。</small>
@@ -139,9 +143,9 @@ function Layout() {
   useEffect(() => { axios.get('/api/auth/me').then((r) => setUser(r.data.user)).catch(() => setUser(null)).finally(() => setChecking(false)) }, [])
   useEffect(() => {
     if (!user) { setPagePermissions(null); return }
-    if (user.role === 'admin') { setPagePermissions({ free_canvas: true, shot_breakdown: true, editing: true }); return }
+    if (user.role === 'admin') { setPagePermissions({ free_canvas: true, shot_breakdown: true, editing: true, vfx: true }); return }
     setPagePermissions(null)
-    axios.get('/api/auth/permissions').then((r) => setPagePermissions(r.data.permissions)).catch(() => setPagePermissions({ free_canvas: false, shot_breakdown: false, editing: false }))
+    axios.get('/api/auth/permissions').then((r) => setPagePermissions(r.data.permissions)).catch(() => setPagePermissions({ free_canvas: false, shot_breakdown: false, editing: false, vfx: false }))
   }, [user?.id, user?.role])
   const logout = async () => { await axios.post('/api/auth/logout'); clearWorkspaceStorage(); setUser(null) }
   if (checking) return <div style={{ height: '100vh', display: 'grid', placeItems: 'center', background: '#0f172a', color: '#94a3b8' }}>验证登录状态…</div>
@@ -156,6 +160,7 @@ function Layout() {
             <Route path="/free_canvas" element={pagePermissions?.free_canvas ? <FreeCanvas /> : <NoPageAccess />} />
             <Route path="/shot_breakdown" element={pagePermissions?.shot_breakdown ? <ProjectManagement /> : <NoPageAccess />} />
             <Route path="/editing" element={pagePermissions?.editing ? <EditingStudio /> : <NoPageAccess />} />
+            <Route path="/vfx" element={pagePermissions?.vfx ? <VfxPage /> : <NoPageAccess />} />
           </Routes>
         </Suspense>
       </div>
