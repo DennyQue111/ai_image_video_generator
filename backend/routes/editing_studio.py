@@ -297,6 +297,34 @@ async def upload_editing_media(file: UploadFile = File(...)):
         raise HTTPException(status_code=500, detail=f"素材上传失败: {exc}") from exc
 
 
+@router.delete("/api/editing-media")
+async def delete_editing_media(asset_id: str):
+    """Delete an owned edit-panel upload unless a saved timeline still references it."""
+    upload_root = (user_cache_root() / "editPanel" / "uploads").resolve()
+    media_path = resolve_owned_cache_path(asset_id, REQUEST_USER.get().get("id") if REQUEST_USER.get() else None,
+                                          is_admin=bool(REQUEST_USER.get() and REQUEST_USER.get().get("role") == "admin"))
+    try:
+        media_path.relative_to(upload_root)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="素材路径无效") from exc
+    if not media_path.is_file():
+        raise HTTPException(status_code=404, detail="素材不存在")
+    # Refuse deletion while any saved editing project points at this upload.
+    user_root = user_cache_root()
+    projects_root = user_root / "editPanel" / "jsons"
+    if projects_root.exists():
+        for project_file in projects_root.glob("*.json"):
+            try:
+                project = json.loads(project_file.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if any(str(clip.get("assetId") or clip.get("asset_id") or "") == asset_id
+                   for clip in project.get("clips", []) if isinstance(clip, dict)):
+                raise HTTPException(status_code=409, detail="此素材已被时间线项目引用，请先从项目中移除或使用清理素材功能")
+    media_path.unlink()
+    return {"success": True, "asset_id": asset_id}
+
+
 @router.get("/api/editing-media/frame-rate")
 async def get_editing_media_frame_rate(asset_id: str):
     """Read a video asset's source frame rate with ffprobe when available."""

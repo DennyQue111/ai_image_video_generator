@@ -43,6 +43,8 @@ export default function EditingStudio() {
   const [cleanupBusy, setCleanupBusy] = useState(false)
   const [cleanupResult, setCleanupResult] = useState(null)
   const [cleanupError, setCleanupError] = useState('')
+  const [selectedAsset, setSelectedAsset] = useState(null)
+  const [sourcePreviewClip, setSourcePreviewClip] = useState(null)
   const {
     library, clips, tracks, addTrack, removeTrack, selected, selectedId, selectedIds, playhead, setPlayhead, playing, setPlaying,
     frameRate, setProjectFrameRate,
@@ -67,6 +69,9 @@ export default function EditingStudio() {
       } else if (event.ctrlKey && !event.shiftKey && event.key.toLowerCase() === 'z') {
         event.preventDefault()
         if (canUndo) undo()
+      } else if (event.key === 'Backspace' && selectedAsset && document.activeElement?.closest('.edit-asset.selected')) {
+        event.preventDefault()
+        deleteLibraryAsset(selectedAsset)
       } else if (event.key === 'Backspace' && selected) {
         event.preventDefault()
         removeSelected()
@@ -74,7 +79,18 @@ export default function EditingStudio() {
     }
     window.addEventListener('keydown', handleShortcut)
     return () => window.removeEventListener('keydown', handleShortcut)
-  }, [splitSelected, removeSelected, selected, undo, canUndo])
+  }, [splitSelected, removeSelected, selected, selectedAsset, undo, canUndo])
+
+  const deleteLibraryAsset = async (asset) => {
+    if (!asset || !window.confirm(`确定从素材库删除「${asset.filename}」吗？`)) return
+    try {
+      await axios.delete('/api/editing-media', { params: { asset_id: asset.id } })
+      setSelectedAsset(null)
+      await loadLibrary()
+    } catch (error) {
+      window.alert(error.response?.data?.detail || '删除素材失败')
+    }
+  }
 
   const saveProject = async (name) => {
     const projectFps = Number(frameRate) > 0 ? Number(frameRate) : 24
@@ -147,7 +163,7 @@ export default function EditingStudio() {
         <button className={mobilePanel === 'properties' ? 'active' : ''} onClick={() => setMobilePanel('properties')}>片段属性</button>
       </nav>
       <section className="editing-workspace" data-mobile-panel={mobilePanel} style={{ '--library-width': `${libraryWidth}px`, '--properties-width': `${propertiesWidth}px` }}>
-        <MediaLibraryPanel assets={library} error={libraryError} onRefresh={loadLibrary} onAddAsset={addAsset} onImportFiles={addLocalFiles} />
+        <MediaLibraryPanel assets={library} error={libraryError} onRefresh={loadLibrary} onAddAsset={(asset) => { setSelectedAsset(null); addAsset(asset) }} onImportFiles={addLocalFiles} selectedAssetId={selectedAsset?.id} onSelectAsset={(asset) => { setSelectedAsset(asset); selectClip(null) }} onPreviewAsset={(asset) => { setSelectedAsset(asset); setSourcePreviewClip({ ...asset, src: asset.url, type: asset.type, start: 0, timelineStart: 0 }) }} />
         <div className="edit-resize-handle edit-resize-horizontal" role="separator" aria-label="调整素材库宽度" onPointerDown={(event) => {
           event.currentTarget.setPointerCapture(event.pointerId)
           const start = event.clientX; const initial = libraryWidth
@@ -168,7 +184,7 @@ export default function EditingStudio() {
           onLoadedMetadata={handleMetadata}
           onVideoTime={onVideoTime}
           onVideoEnded={onVideoEnded}
-          selectedClip={selected}
+          selectedClip={sourcePreviewClip}
           splitPreview={splitPreview}
           onToggleSplit={() => setSplitPreview((value) => !value)}
         />
@@ -200,8 +216,9 @@ export default function EditingStudio() {
         activeClipId={activeInfo?.clip?.id}
         playhead={playhead}
         totalDuration={totalDuration}
-        onSelectClip={selectClip}
-        onSelectClips={selectClips}
+        onSelectClip={(...args) => { setSelectedAsset(null); selectClip(...args) }}
+        onSelectClips={(...args) => { setSelectedAsset(null); selectClips(...args) }}
+        onPreviewClip={setSourcePreviewClip}
         onClearSelection={() => selectClip(null)}
         onSetPlayhead={(time) => { setPlaying(false); setPlayhead(time) }}
         onMoveClip={moveClip}

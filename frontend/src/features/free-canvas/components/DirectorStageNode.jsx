@@ -3,6 +3,7 @@ import { Handle, NodeResizer, Position, useReactFlow } from 'reactflow'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js'
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 
 const DEFAULT_STAGE = {
   objects: [
@@ -52,7 +53,9 @@ function makeObject(item, isDcc) {
   const color = item.color || '#64748b'
   const root = new THREE.Group()
   let object
-  if (item.kind === 'ground') {
+  if (item.kind === 'model') {
+    object = new THREE.Group()
+  } else if (item.kind === 'ground') {
     object = new THREE.Mesh(new THREE.PlaneGeometry(12, 12), new THREE.MeshStandardMaterial({ color, roughness: 0.92, metalness: 0.05, side: THREE.DoubleSide }))
     object.rotation.x = -Math.PI / 2
   } else if (item.kind === 'wall') {
@@ -379,10 +382,21 @@ function DirectorStageNode({ data, selected, id }) {
     orbit.target.fromArray(toThreeVector(visibleView.target, isDcc))
     orbit.update()
     const objectsById = new Map()
+    let disposed = false
     stage.objects.forEach((item) => {
       const object = makeObject(item, isDcc)
       scene.add(object)
       objectsById.set(item.id, object)
+      if (item.kind === 'model' && item.url) {
+        new GLTFLoader().load(item.url, (gltf) => {
+          if (disposed) return
+          gltf.scene.traverse((child) => {
+            child.userData.directorId = item.id
+            if (child.isMesh) { child.castShadow = true; child.receiveShadow = true }
+          })
+          object.add(gltf.scene)
+        }, undefined, (error) => console.error('导演台模型加载失败', error))
+      }
     })
     const transform = new TransformControls(camera, renderer.domElement)
     const transformHelper = transform.getHelper()
@@ -473,6 +487,7 @@ function DirectorStageNode({ data, selected, id }) {
     controlsRef.current = orbit
     rendererRef.current = renderer
     return () => {
+      disposed = true
       currentViewRef.current = { position: fromThreeVector(camera.position.toArray(), isDcc), target: fromThreeVector(orbit.target.toArray(), isDcc) }
       cancelAnimationFrame(frame)
       renderer.domElement.removeEventListener('dblclick', selectFromPointer)

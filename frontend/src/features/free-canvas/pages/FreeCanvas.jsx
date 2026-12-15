@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
-import ReactFlow, { Background, Controls, MiniMap } from 'reactflow'
+import ReactFlow, { Background, Controls, MiniMap, useReactFlow } from 'reactflow'
 import axios from 'axios'
 import 'reactflow/dist/style.css'
 import { useCanvasElements } from '../hooks/useCanvasElements'
@@ -18,6 +18,53 @@ const FREE_CANVAS_CACHE_KEY = 'ai-image-video-generator:free-canvas:workspace:v1
 
 // 自定义节点类型映射
 const nodeTypes = { imageNode: ImageNode, modelNode: ModelNode, cameraNode: CameraAngleNode, directorStageNode: DirectorStageNode }
+
+function FreeCanvasDropHandler({ onFiles }) {
+  const { screenToFlowPosition } = useReactFlow()
+  const [draggingFiles, setDraggingFiles] = useState(false)
+  const dragDepth = useRef(0)
+
+  useEffect(() => {
+    const isFileDrag = (event) => Array.from(event.dataTransfer?.types || []).includes('Files')
+    const handleDragEnter = (event) => {
+      if (!isFileDrag(event)) return
+      event.preventDefault()
+      dragDepth.current += 1
+      setDraggingFiles(true)
+    }
+    const handleDragOver = (event) => {
+      if (!isFileDrag(event)) return
+      event.preventDefault()
+      event.dataTransfer.dropEffect = 'copy'
+    }
+    const handleDragLeave = (event) => {
+      if (!isFileDrag(event)) return
+      dragDepth.current = Math.max(0, dragDepth.current - 1)
+      if (!dragDepth.current) setDraggingFiles(false)
+    }
+    const handleDrop = (event) => {
+      if (!isFileDrag(event)) return
+      event.preventDefault()
+      dragDepth.current = 0
+      setDraggingFiles(false)
+      const files = Array.from(event.dataTransfer.files || []).filter((file) => file.type.startsWith('image/'))
+      if (files.length) onFiles(files, screenToFlowPosition({ x: event.clientX, y: event.clientY }))
+      else if (event.dataTransfer.files?.length) alert('请拖入图片文件。')
+    }
+    window.addEventListener('dragenter', handleDragEnter)
+    window.addEventListener('dragover', handleDragOver)
+    window.addEventListener('dragleave', handleDragLeave)
+    window.addEventListener('drop', handleDrop)
+    return () => {
+      window.removeEventListener('dragenter', handleDragEnter)
+      window.removeEventListener('dragover', handleDragOver)
+      window.removeEventListener('dragleave', handleDragLeave)
+      window.removeEventListener('drop', handleDrop)
+    }
+  }, [onFiles, screenToFlowPosition])
+
+  return draggingFiles ? <div className="canvas-drop-overlay">松开鼠标导入图片</div> : null
+}
 
 // 统一格式化后端错误，避免 alert 显示 [object Object]
 function formatErr(err) {
@@ -131,6 +178,19 @@ export default function FreeCanvas() {
     loadFromData,
     setNodes,
   } = useCanvasElements()
+
+  const handleDropImages = async (files, position) => {
+    for (const [index, file] of files.entries()) {
+      const formData = new FormData()
+      formData.append('file', file)
+      try {
+        const response = await axios.post('/api/upload-image', formData)
+        if (response.data.url) addNode({ src: response.data.url, width: 256, height: 256, position: { x: position.x + index * 28, y: position.y + index * 28 } })
+      } catch (error) {
+        alert(`导入 ${file.name} 失败：${formatErr(error)}`)
+      }
+    }
+  }
 
   const [loading, setLoading] = useState(false)
   const [currentProject, setCurrentProject] = useState(null)
@@ -1048,6 +1108,7 @@ export default function FreeCanvas() {
             }}
             proOptions={{ hideAttribution: true }}
           >
+            <FreeCanvasDropHandler onFiles={handleDropImages} />
             <Background color="#2a2a4a" gap={20} size={1} />
             <Controls showInteractive={false} />
             <MiniMap

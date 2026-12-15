@@ -12,6 +12,7 @@ function DirectorStagePanel({ stage, nodeId, onUpdate, onBringToFront, onRemove 
   const [addKind, setAddKind] = useState('wall')
   const [viewName, setViewName] = useState('')
   const [activeTab, setActiveTab] = useState('properties')
+  const [uploadingModel, setUploadingModel] = useState(false)
   const selected = stage?.objects?.find((item) => item.id === stage.selectedObjectId) || stage?.objects?.[0]
   const updateStage = (next) => onUpdate(next)
   const updateSelected = (changes) => {
@@ -28,6 +29,25 @@ function DirectorStagePanel({ stage, nodeId, onUpdate, onBringToFront, onRemove 
     next.objects.push({ id: objectId, kind: addKind, name: `${DIRECTOR_KINDS[addKind]} ${count}`, position: [count * 0.65, 0, count * 0.25], rotation: [0, 0, 0], scale: [1, 1, 1], dimensions, lockAspect: false, color: DIRECTOR_COLORS[addKind] })
     next.selectedObjectId = objectId
     updateStage(next)
+  }
+  const uploadModel = async (event) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    setUploadingModel(true)
+    try {
+      const form = new FormData()
+      form.append('file', file)
+      const response = await axios.post('/api/upload-model', form)
+      const url = response.data.url
+      if (!url) throw new Error('上传接口未返回模型地址')
+      const next = cloneStage(stage)
+      const id = `model_${Date.now().toString(36)}`
+      next.objects.push({ id, kind: 'model', name: file.name.replace(/\.glb$/i, ''), url, position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1], lockAspect: true })
+      next.selectedObjectId = id
+      updateStage(next)
+    } catch (error) { alert(`模型导入失败：${error.response?.data?.detail || error.message}`) }
+    finally { setUploadingModel(false) }
   }
   const removeSelected = () => {
     if (!selected || selected.kind === 'ground') return
@@ -72,6 +92,7 @@ function DirectorStagePanel({ stage, nodeId, onUpdate, onBringToFront, onRemove 
           <button onClick={addObject}>添加</button>
         </div>
         <div className="director-stage-label">场景物体</div>
+        <label className="canvas-btn">{uploadingModel ? '正在导入…' : '导入 GLB 模型'}<input type="file" accept=".glb" disabled={uploadingModel} onChange={uploadModel} style={{ display: 'none' }} /></label>
         <div className="director-stage-object-row">
           <select value={selected?.id || ''} onChange={(event) => updateStage({ ...cloneStage(stage), selectedObjectId: event.target.value })}>
             {(stage.objects || []).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}

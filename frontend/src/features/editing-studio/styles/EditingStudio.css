@@ -338,10 +338,14 @@
   color: #cbd5e1;
   text-align: left;
   border-radius: 5px;
+  cursor: pointer;
 }
 .edit-asset:hover {
   background: #1b263b;
 }
+.edit-asset.selected { background: #1c3150; outline: 1px solid #3b82f6; }
+.edit-asset-add { display: grid; place-items: center; flex: none; width: 27px; height: 27px; padding: 0; color: #cbd5e1; background: #1e2b41; border: 1px solid #34445f; border-radius: 4px; cursor: pointer; }
+.edit-asset-add:hover { color: #fff; background: #2563eb; border-color: #3b82f6; }
 .edit-asset-thumb {
   width: 58px;
   height: 38px;

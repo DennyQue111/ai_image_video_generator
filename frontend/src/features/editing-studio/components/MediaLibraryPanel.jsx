@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import { Film, Image as ImageIcon, Plus, RefreshCw, Upload } from 'lucide-react'
 
-export default function MediaLibraryPanel({ assets, error, onRefresh, onAddAsset, onImportFiles }) {
+export default function MediaLibraryPanel({ assets, error, onRefresh, onAddAsset, onImportFiles, selectedAssetId, onSelectAsset, onPreviewAsset }) {
   const [query, setQuery] = useState('')
   const fileInputRef = useRef(null)
   const matchingAssets = assets.filter((asset) => asset.filename.toLowerCase().includes(query.toLowerCase()))
@@ -9,11 +9,11 @@ export default function MediaLibraryPanel({ assets, error, onRefresh, onAddAsset
   const imageAssets = matchingAssets.filter((asset) => asset.type !== 'video')
 
   const renderAssets = (items) => items.map((asset) => (
-    <button key={asset.id} className="edit-asset" onClick={() => onAddAsset(asset)} title="添加到时间线">
+    <div key={asset.id} tabIndex={0} role="group" aria-label={asset.filename} className={`edit-asset ${selectedAssetId === asset.id ? 'selected' : ''}`} onFocus={(event) => { if (event.target === event.currentTarget) onSelectAsset(asset) }} onClick={(event) => { if (event.target.closest('button')) return; event.currentTarget.focus(); onSelectAsset(asset) }} onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); onSelectAsset(asset) } }} onDoubleClick={() => { if (asset.type === 'video') onPreviewAsset(asset) }} title="单击选择，双击视频预览；点击 + 添加到时间线">
       <span className="edit-asset-thumb">{asset.type === 'video' ? <video src={asset.url} muted preload="metadata" /> : <img src={asset.url} alt="" />}</span>
       <span className="edit-asset-name">{asset.type === 'video' ? <Film size={13} /> : <ImageIcon size={13} />}{asset.filename}</span>
-      <Plus size={14} />
-    </button>
+      <button className="edit-asset-add" onClick={(event) => { event.stopPropagation(); onAddAsset(asset) }} title="添加到时间线" aria-label="添加到时间线"><Plus size={14} /></button>
+    </div>
   ))
 
   return (

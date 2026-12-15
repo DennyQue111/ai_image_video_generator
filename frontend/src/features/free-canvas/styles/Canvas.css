@@ -185,6 +185,21 @@
   overflow: hidden;
 }
 
+.canvas-drop-overlay {
+  position: absolute;
+  inset: 12px;
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  border: 2px dashed #60a5fa;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.78);
+  color: #dbeafe;
+  font-size: 20px;
+  font-weight: 600;
+  pointer-events: none;
+}
+
 /* 画布提示文字（空画布时显示） */
 .canvas-hint {
   position: absolute;

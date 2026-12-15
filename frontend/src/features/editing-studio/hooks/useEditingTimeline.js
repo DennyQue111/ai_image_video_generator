@@ -164,13 +164,52 @@ export function useEditingTimeline() {
   useEffect(() => { loadLibrary() }, [])
 
 
+  const insertClipsAtPlayhead = (newVideoClips, newStandaloneAudioClips = []) => {
+    if (!newVideoClips.length && !newStandaloneAudioClips.length) return
+    rememberUndo()
+    const insertAt = Math.max(0, playhead)
+    const videoTrackId = tracks.find((track) => track.type === 'video')?.id || 'video-1'
+    const audioTrackId = tracks.find((track) => track.type === 'audio')?.id || 'audio-1'
+    let cursor = insertAt
+    const inserted = []
+    for (const source of newVideoClips) {
+      const clip = { ...source, trackId: videoTrackId, timelineStart: cursor }
+      const duration = getClipTimelineDuration(clip)
+      inserted.push(clip)
+      if (clip.type === 'video') inserted.push({ ...clip, id: `${clip.id}-audio`, type: 'audio', trackId: audioTrackId, linkedClipId: clip.id, name: `${clip.name} · 音频`, grade: undefined })
+      cursor += duration
+    }
+    for (const source of newStandaloneAudioClips) {
+      const clip = { ...source, type: 'audio', trackId: audioTrackId, timelineStart: insertAt }
+      inserted.push(clip)
+    }
+    const insertedDuration = cursor - insertAt
+    setClips((items) => {
+      const result = []
+      for (const clip of items) {
+        const duration = getClipTimelineDuration(clip)
+        const end = clip.timelineStart + duration
+        if (clip.timelineStart < insertAt && end > insertAt) {
+          const leftDuration = insertAt - clip.timelineStart
+          const rightDuration = end - insertAt
+          const sourceOffset = leftDuration * Math.max(0.25, Number(clip.speed) || 1)
+          result.push({ ...clip, end: clip.start + sourceOffset, timelineDuration: leftDuration })
+          result.push({ ...clip, id: `${clip.id}-ins-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`, start: clip.start + sourceOffset, timelineStart: insertAt + insertedDuration, timelineDuration: rightDuration })
+        } else if (clip.timelineStart >= insertAt) {
+          result.push({ ...clip, timelineStart: clip.timelineStart + insertedDuration })
+        } else result.push(clip)
+      }
+      return [...result, ...inserted]
+    })
+    const selected = newVideoClips.at(-1) || newStandaloneAudioClips.at(-1)
+    setSelectedId(selected?.id || null)
+    setSelectedIds(selected ? [selected.id] : [])
+  }
+
   const addAsset = (asset) => {
     rememberUndo()
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
     const isImage = asset.type === 'image'
-    const timelineStart = clips.reduce((end, item) => Math.max(end, item.timelineStart + getClipTimelineDuration(item)), 0)
-    const videoTrackId = tracks.find((track) => track.type === 'video')?.id
-    const audioTrackId = tracks.find((track) => track.type === 'audio')?.id
     const clip = {
       id,
       assetId: asset.id,
@@ -182,19 +221,15 @@ export function useEditingTimeline() {
       end: isImage ? 5 : 10,
       sourceDuration: isImage ? 5 : 10,
       grade: { brightness: 100, contrast: 100, saturation: 100 },
-      trackId: videoTrackId,
-      timelineStart,
+      trackId: tracks.find((track) => track.type === 'video')?.id,
     }
     clip.timelineDuration = clip.end - clip.start
-    const linkedAudio = !isImage ? { ...clip, id: `${id}-audio`, type: 'audio', trackId: audioTrackId, linkedClipId: id, name: `${asset.filename} · 音频`, grade: undefined } : null
-    setClips((items) => [...items, clip, ...(linkedAudio ? [linkedAudio] : [])])
+    insertClipsAtPlayhead([clip])
     if (!frameRate && asset.type === 'video' && asset.id) {
       axios.get('/api/editing-media/frame-rate', { params: { asset_id: asset.id } })
         .then((response) => { if (Number(response.data.fps) > 0) setFrameRate(Number(response.data.fps)) })
         .catch(() => {})
     }
-    setSelectedId(id)
-    setSelectedIds([id])
   }
 
   const addLocalFiles = async (files) => {
@@ -221,26 +256,14 @@ export function useEditingTimeline() {
           trackId: historyState.current.tracks.find((track) => track.type === 'video')?.id,
         }
       }))
-      rememberUndo()
-      const newClips = []
-      setClips((items) => {
-        let timelineStart = items.reduce((end, item) => Math.max(end, item.timelineStart + getClipTimelineDuration(item)), 0)
-        importedClips.forEach((clip) => {
-          const placed = { ...clip, timelineStart }
-          newClips.push(placed)
-          timelineStart += getClipTimelineDuration(clip)
-          if (clip.type === 'video') newClips.push({ ...placed, id: `${clip.id}-audio`, type: 'audio', trackId: historyState.current.tracks.find((track) => track.type === 'audio')?.id, linkedClipId: clip.id, name: `${clip.name} · 音频`, grade: undefined })
-        })
-        return [...items, ...newClips]
-      })
+      insertClipsAtPlayhead(importedClips)
+      await loadLibrary()
       const firstVideo = importedClips.find((clip) => clip.type === 'video')
       if (!frameRate && firstVideo?.assetId) {
         axios.get('/api/editing-media/frame-rate', { params: { asset_id: firstVideo.assetId } })
           .then((response) => { if (Number(response.data.fps) > 0) setFrameRate(Number(response.data.fps)) })
           .catch(() => {})
       }
-      setSelectedId(importedClips.at(-1).id)
-      setSelectedIds([importedClips.at(-1).id])
     } catch (error) {
       alert(`导入素材失败：${error.response?.data?.detail || error.message || String(error)}`)
     }

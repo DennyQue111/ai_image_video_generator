@@ -44,7 +44,7 @@ function AudioWaveform({ clip }) {
   </>
 }
 
-export default function TimelinePanel({ clips, tracks, selectedId, selectedIds = [], activeClipId, playhead, totalDuration, onSelectClip, onSelectClips, onClearSelection, onSetPlayhead, onMoveClip, onTrimClip, onSetClipSpeed, onResizeClipWithSpeed, onSeparateAudio, onAddTrack, onRemoveTrack, playing, onTogglePlayback, compactClips, onToggleCompact, zoomPercent, onZoomChange, style, frameRate = 24, onNudgePlayhead, onNudgeClip }) {
+export default function TimelinePanel({ clips, tracks, selectedId, selectedIds = [], activeClipId, playhead, totalDuration, onSelectClip, onSelectClips, onClearSelection, onPreviewClip, onSetPlayhead, onMoveClip, onTrimClip, onSetClipSpeed, onResizeClipWithSpeed, onSeparateAudio, onAddTrack, onRemoveTrack, playing, onTogglePlayback, compactClips, onToggleCompact, zoomPercent, onZoomChange, style, frameRate = 24, onNudgePlayhead, onNudgeClip }) {
   const scrubPointerId = useRef(null)
   const trackGesture = useRef(null)
   const clipDrag = useRef(null)
@@ -378,6 +378,7 @@ export default function TimelinePanel({ clips, tracks, selectedId, selectedIds =
                     if (suppressClick.current === clip.id) { suppressClick.current = null; event.preventDefault(); return }
                     onSelectClip(clip.id, event.shiftKey)
                   }}
+                  onDoubleClick={() => { if (clip.type === 'video') onPreviewClip?.(clip) }}
                   data-clip-id={clip.id}
                   className={`timeline-clip ${clip.type === 'audio' ? 'audio-clip' : ''} ${selectedIds.includes(clip.id) || selectedId === clip.id ? 'selected' : ''} ${activeClipId === clip.id ? 'under-playhead' : ''}`}
                   style={{ width, left: ((speedPreview?.timelineStart ?? clip.timelineStart) + leftDelta) * pixelsPerSecond }}

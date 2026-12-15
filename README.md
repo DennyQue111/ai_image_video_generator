@@ -189,8 +189,8 @@ ipconfig
 
 ## 数据与输出
 
-- 用户数据保存在 `caches/users/<user_id>/` 下，按自由画布、镜头表、剪辑台与生成结果分目录。
-- 旧版共享数据保留在 `caches/freeCanvas/`、`caches/shotBreakdown/`、`caches/editPanel/` 等目录，仅管理员可以访问。
+- 用户数据保存在 `APP_DATA_DIR/users/<user_id>/` 下，按自由画布、镜头表、剪辑台与生成结果分目录。
+- 旧版共享数据位于数据根目录下的 `freeCanvas/`、`shotBreakdown/`、`editPanel/` 等目录，仅管理员可以访问。
 - SQLite 账号数据库保存在 `APP_DATA_DIR` 指定的位置，不要提交到 Git；应与项目缓存一并纳入备份计划。
 - 这些都是工作数据；清理前请备份需要保留的素材和 JSON。
 
@@ -212,6 +212,55 @@ ipconfig
 
 - 不要提交 `backend/.env` 或真实 API Key。
 - `caches/` 可能包含项目素材和生成内容；分享或清理前请确认其中不含敏感资料。
+
+## AI 助手调用本机应用
+
+本节供接手任务的 AI 直接使用。用户要求操作此应用时，先检查现有项目、服务和已选账户，再执行用户授权的操作；不要因为未看到运行中的服务就直接结束，也不要重复询问本文件和现有项目能够确定的信息。代码是接口的最终依据：启动后查看 `http://127.0.0.1:8005/docs` 或 `/openapi.json`，并检查 `backend/routes/`、对应 `services/` 和前端调用。某些兼容接口不在 OpenAPI 中。
+
+### 服务、身份与文件
+
+1. 在仓库根目录检查监听端口：后端默认 `8005`、前端默认 `5175`；实际端口也可能由 `DENNY_BACKEND_PORT` 和启动配置改变。若应用未启动，查看 `backend/.env` 和现有启动配置，在不覆盖已有进程的前提下启动所需服务；服务不可用时报告实际错误。
+2. 在 `backend` 工作目录加载 `.env` 后启动 `venv` 中的 Python：`.\venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8005`。前端在 `frontend` 执行 `npm run dev`。Windows 后台启动时使用隐藏窗口。启动前确认依赖和端口；不要打印 `.env`、密码、密钥或会话 Cookie。
+3. `/api/auth/login` 接受 JSON `{"username":"...","password":"..."}`，使用返回的 HttpOnly 会话 Cookie 请求本机 `/api/*` 和 `/static/projects/*`。已有浏览器登录态可以直接使用。不要要求用户重复提供已经配置或可由现有会话获得的凭证；也不要绕过账户隔离。`Bearer aiv_...` 仅适用于 `/api/v1/*`，不能用于普通 `/api/*`。
+4. 独立 Python 进程在导入 `constants` 前显式 `load_dotenv(Path("backend/.env"))`，并将 `backend` 加入模块搜索路径。实际数据根目录是环境变量 `APP_DATA_DIR`，未设置时为 `E:\app_data\ai_image_video_generator`，不是固定的仓库 `caches`。通过认证数据库确认目标用户，正常数据在 `users/<user_id>/`；普通用户只能访问自己素材，管理员可访问旧共享素材。优先使用上传接口、返回 URL 和项目保存接口；勿猜测用户名、用户 ID 或素材路径。权限或沙箱阻止访问时，对具体操作申请所需权限。
+5. `GET /api/status` 需要登录。它可检查部分服务状态，但成功不代表工作流模型、节点、云端账户或目标项目都可用。任务提交前检查所用后端及输入素材，完成后检查返回文件和实际内容。生成可能耗时且消耗算力或配额；按用户指令进行。
+
+### 常用接口与调用顺序
+
+以下均为同一登录会话下的本机 HTTP 接口；JSON 字段、默认值和实际返回以当前源码/OpenAPI 为准。上传接口使用 `multipart/form-data` 的 `file` 字段，其他示例除特别说明外为 JSON。
+
+| 功能 | 调用 | 关键输入或后续步骤 |
+| --- | --- | --- |
+| 图片/3D 上传 | `POST /api/upload-image`、`POST /api/upload-model` | 返回的 `url` 用于后续请求；导演台目前加载单文件 GLB。 |
+| 文生图 | `POST /api/text-to-image` | `prompt`、`model`、`width`、`height`；Flux 示例模型 `comfyui-flux2`。 |
+| 图生图 | `POST /api/image-to-image` | `prompt`、`model`、`images`，后者为 `[{"url":"...","description":"..."}]`；示例模型 `comfyui-flux-kontext`。 |
+| 图生视频 | `POST /api/local/image-to-video` | `prompt`、`model`、首尾帧或 `reference_images`、`duration`、`fps`、尺寸和 `workflow_type`。`/api/image-to-video` 是隐藏的兼容别名。模型的帧与参考图限制以代码和适配说明为准。 |
+| RunningHub 视频 | `POST /api/runninghub/minimax-pika`，再 `GET /api/runninghub/tasks/{task_id}` | `prompt`、按顺序排列的 `reference_images`、`width`、`height`、`duration`、`fps`；记录 task ID，轮询至终态并检查缓存文件。无需本地 ComfyUI。 |
+| 图像工具 | `POST /api/yolo-split`、`/api/upscale-image`、`/api/inpaint-image`、`/api/gemini-inpaint`、`/api/camera-angle` | 分别为分割、放大、局部重绘、Gemini 重绘与视角生成；对应请求类见 `generation.py`、`image_tools.py`。 |
+| 图片分析/提示词 | `POST /api/gemini-image-to-prompt`、`/api/refine-analyze`、`/api/refine-generate`、`/api/scene-hdr`、`/api/generate-video-prompt`、`/api/shot-video-prompt`、`/api/model-view-prompt`、`/api/concept-head-crop` | 使用已有素材 URL；具体字段见 `image_tools.py` 和 `prompt_tools.py`。 |
+| 自由画布 | `GET /api/projects`、`POST /api/projects/save`、`GET /api/projects/{name}` | 保存 JSON 包含 `name`、React Flow `nodes`、`edges`；读取并保留既有数据，避免覆盖用户内容。 |
+| 概念/镜头表 | `GET /api/concepts`、`POST /api/concepts/save`、`GET /api/shot_breakdowns`、`POST /api/shot_breakdowns/save` | 按当前请求模型传 `project_id`、名称、角色/场景/道具与镜头；项目和镜头画布路由见 `shot_breakdown.py`。 |
+| 剪辑台 | `/api/editing-projects`、`/api/editing-media/upload`、`/api/media-library`、`/api/editing-exports` | 保存项目、上传素材、查询素材库、提交导出并通过 `GET /api/editing-exports/{export_id}` 查询。其他波形和清理接口见 `editing_studio.py`。 |
+| VFX 项目 | `POST /api/vfx-projects/save` | 保存 `name`、`nodes`、`edges`、`duration_frames`、`frame_rate`；其他可用操作以当前路由为准。 |
+| 账号和权限 | `/api/auth/me`、`/api/auth/permissions`，以及 `auth.py` 中的管理路由 | 仅在任务需要且当前用户有权时使用；不要新建账号或修改权限来绕过限制。 |
+
+例如，图片生成请求体可以是 `{"prompt":"a cinematic mountain village at dawn","model":"comfyui-flux2","width":1024,"height":1024}`。执行时使用实际返回的 `images` 中的素材地址，不要凭示例拼出结果 URL。长耗时生成需使用足够的请求超时；出错时检查 HTTP 状态和服务日志，避免把一次超时直接视为任务失败而重复提交。
+
+### 在导演台放入 GLB 并保存项目
+
+上传 GLB 到 `/api/upload-model`，取响应中的 `url`，创建或读取画布项目，保留 `nodes` 和 `edges`。导演台是 React Flow 节点 `type: "directorStageNode"`，其 `data` 至少包含 `mediaType: "director-stage"`、`width`、`height` 和 `stage`。`stage` 中使用 `coordinateSystem: "dcc-z-up"`，设置 `camera`、`objects` 和 `selectedObjectId`。模型对象格式为：
+
+```json
+{"id":"robot","kind":"model","name":"机器人","url":"上传接口返回的 URL","position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1],"lockAspect":true}
+```
+
+位置和缩放顺序是 DCC 的 X/Y/Z，旋转为弧度；GLB 内部使用 glTF Y-up。参考 `frontend/src/features/free-canvas/components/DirectorStageNode.jsx` 和 `RightPanel.jsx` 的当前实现。通过 `POST /api/projects/save` 保存后重新读取，并实际打开导演台检查模型、方向、尺寸和材质；项目 JSON 写入成功不等于渲染已验证。当前一个 GLB 作为一个导演台物体，内部部件不能在场景物体列表中分别编辑。
+
+### RunningHub 本机 Python 直调
+
+用户要求通过本机 RunningHub MiniMax/Pika 工作流生成时，也可按 `prompt-execution/SKILL.md` 的应用适配方式直调：从 `backend/.env` 加载配置，查认证数据库中的真实目标账户，将其记录通过 `services.auth_store.REQUEST_USER.set(user)` 设置上下文，调用 `get_runninghub_client().submit_pika_video(prompt=..., reference_images=..., width=..., height=..., duration_seconds=..., fps=...)`。从结果读取 `taskId` 或 `task_id`，立即调用 `save_runninghub_task(task_id, user["id"])`，再在同一用户上下文中用 `query_task(task_id)` 轮询，完成后检查视频文件，最后在 `finally` 中 `REQUEST_USER.reset(token)`。配置仅在进程内读取，不输出凭证。此路径只针对该 RunningHub 客户端；不要假设其他 HTTP 路由都可以不经认证直接调用。
+
+生产视频时同时读取 `D:/files/AI_Pipeline/skill/prompts_system/prompt-execution/SKILL.md` 和所选模型适配文档；应用适配文档中的旧路径与当前代码冲突时，以 `APP_DATA_DIR` 和现有代码为准。保留提示词、参考图顺序、任务 ID 和结果路径；检查实际视频后再更新镜头状态。
 
 <!-- 以下是旧版 README 内容，仅为保留历史文本，不再作为当前说明展示。
 
