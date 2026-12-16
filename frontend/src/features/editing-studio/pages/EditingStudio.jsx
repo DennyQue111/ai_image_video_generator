@@ -46,7 +46,7 @@ export default function EditingStudio() {
   const [selectedAsset, setSelectedAsset] = useState(null)
   const [sourcePreviewClip, setSourcePreviewClip] = useState(null)
   const {
-    library, clips, tracks, addTrack, removeTrack, selected, selectedId, selectedIds, playhead, setPlayhead, playing, setPlaying,
+    library, clips, tracks, addTrack, removeTrack, updateTrack, selected, selectedId, selectedIds, playhead, setPlayhead, playing, setPlaying,
     frameRate, setProjectFrameRate,
     libraryError, videoRef, activeInfo, totalDuration, loadLibrary, addAsset,
     addLocalFiles, updateClip, setClipSpeed, resizeClipWithSpeed, selectClip, selectClips, separateAudio, removeSelected, splitSelected, moveClip, trimClip, undo, canUndo, loadProject,
@@ -174,6 +174,7 @@ export default function EditingStudio() {
         <PreviewPanel
           activeInfo={activeInfo}
           clips={clips}
+          tracks={tracks}
           videoRef={videoRef}
           playhead={playhead}
           totalDuration={totalDuration}
@@ -229,6 +230,7 @@ export default function EditingStudio() {
         tracks={tracks}
         onAddTrack={addTrack}
         onRemoveTrack={removeTrack}
+        onUpdateTrack={updateTrack}
         playing={playing}
         onTogglePlayback={togglePlayback}
         compactClips={compactClips}

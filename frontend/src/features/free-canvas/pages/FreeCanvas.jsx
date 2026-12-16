@@ -195,7 +195,21 @@ export default function FreeCanvas() {
   const [loading, setLoading] = useState(false)
   const [currentProject, setCurrentProject] = useState(null)
   const [cacheReady, setCacheReady] = useState(false)
+  const [previewImage, setPreviewImage] = useState(null)
   const selectedDirectorStage = nodes.some((node) => node.id === selectedId && node.type === 'directorStageNode')
+
+  useEffect(() => {
+    if (!previewImage) return undefined
+    const handleKeyDown = (event) => { if (event.key === 'Escape') setPreviewImage(null) }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [previewImage])
+
+  useEffect(() => {
+    setNodes((currentNodes) => currentNodes.map((node) => node.type === 'imageNode'
+      ? { ...node, data: { ...node.data, onPreview: setPreviewImage } }
+      : node))
+  }, [setNodes])
 
   const handleModelUpload = async (file) => {
     setLoading(true)
@@ -1086,6 +1100,10 @@ export default function FreeCanvas() {
 
       {/* 中间画布 — React Flow 节点式画布 */}
       <div className="canvas-container">
+        {previewImage && <div className="image-preview-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setPreviewImage(null) }}>
+          <button className="image-preview-close" onClick={() => setPreviewImage(null)} aria-label="关闭预览">×</button>
+          <img src={previewImage} alt="图片大图预览" />
+        </div>}
         <Suspense fallback={<div className="canvas-hint">正在加载 3D 节点…</div>}>
           <ReactFlow
             nodes={nodes}

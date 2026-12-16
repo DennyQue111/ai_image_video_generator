@@ -39,7 +39,7 @@ function ImageNode({ data, selected, id }) {
             playsInline
           />
         ) : (
-          <img src={data.src} alt="" draggable={false} />
+          <img src={data.src} alt="" draggable={false} onDoubleClick={(event) => { event.stopPropagation(); data.onPreview?.(data.src) }} title="双击查看大图" />
         )}
       </div>
 

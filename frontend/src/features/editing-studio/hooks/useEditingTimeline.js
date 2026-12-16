@@ -123,16 +123,17 @@ export function useEditingTimeline() {
     // The preview displays the picture track. Detached audio can overlap it in
     // time, but must never take over the visual preview selection.
     const videoTrackOrder = new Map(tracks.filter((track) => track.type === 'video').map((track, index) => [track.id, index]))
-    const activeVideos = clips.filter((item) => item.type === 'video' && playhead >= item.timelineStart && playhead < item.timelineStart + getClipTimelineDuration(item))
+    const fps = frameRate || 24
+    const currentFrame = Math.round(playhead * fps)
+    const activeVideos = clips.filter((item) => item.type !== 'audio' && currentFrame >= Math.round(item.timelineStart * fps) && currentFrame < Math.round((item.timelineStart + getClipTimelineDuration(item)) * fps))
     // The first video track is visually highest in the timeline UI. When clips
     // overlap, the uppermost active track must supply the timeline preview.
     const clip = activeVideos.sort((a, b) => (videoTrackOrder.get(a.trackId) ?? Number.MAX_SAFE_INTEGER) - (videoTrackOrder.get(b.trackId) ?? Number.MAX_SAFE_INTEGER) || b.timelineStart - a.timelineStart)[0]
-      || (playhead >= totalDuration ? clips.filter((item) => item.type === 'video').sort((a, b) => (videoTrackOrder.get(a.trackId) ?? Number.MAX_SAFE_INTEGER) - (videoTrackOrder.get(b.trackId) ?? Number.MAX_SAFE_INTEGER)).at(0) : null)
     if (!clip) return null
     const duration = getClipTimelineDuration(clip)
-    const offset = Math.max(0, Math.min(duration, playhead - clip.timelineStart))
+    const offset = Math.max(0, Math.min(duration, currentFrame / fps - clip.timelineStart))
     return { clip, timelineStart: clip.timelineStart, sourceTime: getClipSourceTime(clip, offset), playbackRate: getClipSpeedAt(clip) }
-  }, [clips, tracks, playhead, totalDuration])
+  }, [clips, tracks, playhead, frameRate])
 
   useEffect(() => {
     localStorage.setItem(PROJECT_KEY, JSON.stringify(clips.filter((clip) => !clip.temporary)))
@@ -236,34 +237,14 @@ export function useEditingTimeline() {
     const imports = Array.from(files || []).filter((file) => file.type.startsWith('video/') || file.type.startsWith('image/'))
     if (!imports.length) return
     try {
-      const importedClips = await Promise.all(imports.map(async (file) => {
+      const results = await Promise.allSettled(imports.map(async (file) => {
         const formData = new FormData()
         formData.append('file', file)
-        const response = await axios.post('/api/editing-media/upload', formData)
-        const type = response.data.type
-        return {
-          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-          assetId: response.data.asset_id,
-          name: file.name,
-          src: response.data.url,
-          type,
-          speed: 1,
-          start: 0,
-          end: type === 'image' ? 5 : 10,
-          sourceDuration: type === 'image' ? 5 : 10,
-          grade: { brightness: 100, contrast: 100, saturation: 100 },
-          timelineDuration: type === 'image' ? 5 : 10,
-          trackId: historyState.current.tracks.find((track) => track.type === 'video')?.id,
-        }
+        await axios.post('/api/editing-media/upload', formData)
       }))
-      insertClipsAtPlayhead(importedClips)
       await loadLibrary()
-      const firstVideo = importedClips.find((clip) => clip.type === 'video')
-      if (!frameRate && firstVideo?.assetId) {
-        axios.get('/api/editing-media/frame-rate', { params: { asset_id: firstVideo.assetId } })
-          .then((response) => { if (Number(response.data.fps) > 0) setFrameRate(Number(response.data.fps)) })
-          .catch(() => {})
-      }
+      const failed = results.filter((result) => result.status === 'rejected')
+      if (failed.length) throw new Error(`${failed.length} 个文件上传失败：${failed[0].reason?.response?.data?.detail || failed[0].reason?.message || '未知错误'}`)
     } catch (error) {
       alert(`导入素材失败：${error.response?.data?.detail || error.message || String(error)}`)
     }
@@ -488,6 +469,11 @@ export function useEditingTimeline() {
     })
   }
 
+  const updateTrack = (trackId, patch) => {
+    rememberUndo()
+    setTracks((items) => items.map((track) => track.id === trackId ? { ...track, ...patch } : track))
+  }
+
   const removeTrack = (trackId) => {
     const track = tracks.find((item) => item.id === trackId)
     if (!track || tracks.filter((item) => item.type === track.type).length <= 1) return
@@ -500,6 +486,9 @@ export function useEditingTimeline() {
 
   const handleMetadata = (event) => {
     if (!activeInfo?.clip || !Number.isFinite(event.currentTarget.duration)) return
+    const video = event.currentTarget
+    video.currentTime = Math.max(0, Math.min(activeInfo.sourceTime, video.duration - 0.000001))
+    if (playing) video.play().catch(() => setPlaying(false))
     const clip = activeInfo.clip
     const duration = event.currentTarget.duration
     const patch = {}
@@ -528,31 +517,37 @@ export function useEditingTimeline() {
     const video = videoRef.current
     if (!video || activeInfo?.clip?.type !== 'video') return
     video.playbackRate = activeInfo.playbackRate || 1
-    const targetTime = Math.min(activeInfo.sourceTime, Math.max(0, video.duration - 0.05 || activeInfo.sourceTime))
-    const seekThreshold = playing ? 0.35 : 0.015
+    if (video.readyState < 1) return
+    const targetTime = Math.max(0, Math.min(activeInfo.sourceTime, Number.isFinite(video.duration) ? video.duration - 0.000001 : activeInfo.sourceTime))
+    const seekThreshold = playing ? 1 / (frameRate || 24) * 2 : 0.000001
     if (Math.abs(video.currentTime - targetTime) > seekThreshold) video.currentTime = targetTime
-    if (playing) video.play().catch(() => setPlaying(false))
-    else video.pause()
-  }, [activeInfo?.clip?.id, activeInfo?.playbackRate, activeInfo?.sourceTime, playing])
+    if (playing) {
+      if (video.paused) video.play().catch(() => setPlaying(false))
+    } else video.pause()
+  }, [activeInfo?.clip?.id, activeInfo?.playbackRate, activeInfo?.sourceTime, playing, frameRate])
 
   useEffect(() => {
     if (!playing || totalDuration <= 0) return undefined
-    const timer = window.setInterval(() => {
-      setPlayhead((time) => {
-        const next = time + 0.04
-        if (next >= totalDuration) {
-          window.clearInterval(timer)
-          setPlaying(false)
-          return 0
-        }
-        return next
-      })
-    }, 40)
-    return () => window.clearInterval(timer)
-  }, [playing, totalDuration])
+    const fps = frameRate || 24
+    const startTime = performance.now()
+    const startPosition = historyState.current.playhead
+    let animationId
+    const tick = (now) => {
+      const next = Math.floor((startPosition + (now - startTime) / 1000) * fps) / fps
+      if (next >= totalDuration) {
+        setPlaying(false)
+        setPlayhead(0)
+        return
+      }
+      setPlayhead(next)
+      animationId = window.requestAnimationFrame(tick)
+    }
+    animationId = window.requestAnimationFrame(tick)
+    return () => window.cancelAnimationFrame(animationId)
+  }, [playing, totalDuration, frameRate])
 
   return {
-    library, clips, setClips, tracks, addTrack, removeTrack, selected, selectedId, selectedIds, playhead, setPlayhead, playing, setPlaying, frameRate, setProjectFrameRate,
+    library, clips, setClips, tracks, addTrack, removeTrack, updateTrack, selected, selectedId, selectedIds, playhead, setPlayhead, playing, setPlaying, frameRate, setProjectFrameRate,
     libraryError, videoRef, activeInfo, totalDuration, loadLibrary, addAsset,
     addLocalFiles, updateClip, setClipSpeed, resizeClipWithSpeed, selectClip, selectClips, separateAudio, removeSelected, splitSelected, moveClip, trimClip, undo, canUndo: undoCount > 0, loadProject,
     handleMetadata, onVideoTime, onVideoEnded,

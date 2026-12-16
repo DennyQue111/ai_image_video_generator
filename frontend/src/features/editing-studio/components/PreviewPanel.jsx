@@ -4,11 +4,12 @@ import { useEffect, useRef, useState } from 'react'
 import { getSourceFrameRate } from '../utils/frameRateCache'
 import { getClipSourceTime, getClipSpeedAt, getClipTimelineDuration } from '../utils/retime'
 
-export default function PreviewPanel({ activeInfo, clips = [], videoRef, playhead, totalDuration, playing, onTogglePlayback, onSeek, onLoadedMetadata, onVideoTime, onVideoEnded, selectedClip, splitPreview, onToggleSplit, timelineFrameRate = 24 }) {
+export default function PreviewPanel({ activeInfo, clips = [], tracks = [], videoRef, playhead, totalDuration, playing, onTogglePlayback, onSeek, onLoadedMetadata, onVideoTime, onVideoEnded, selectedClip, splitPreview, onToggleSplit, timelineFrameRate = 24 }) {
   const [sourceFrameRate, setSourceFrameRate] = useState(24)
   const [sourceDuration, setSourceDuration] = useState(0)
   const audioRefs = useRef(new Map())
   const audioRefCallbacks = useRef(new Map())
+  const mutedTrackIds = new Set(tracks.filter((track) => track.type === 'audio' && track.muted).map((track) => track.id))
   const getAudioRef = (clipId) => {
     if (!audioRefCallbacks.current.has(clipId)) {
       audioRefCallbacks.current.set(clipId, (element) => {
@@ -38,6 +39,8 @@ export default function PreviewPanel({ activeInfo, clips = [], videoRef, playhea
       if (clip.type !== 'audio') continue
       const audio = audioRefs.current.get(clip.id)
       if (!audio) continue
+      const trackId = clip.trackId || 'audio-1'
+      if (mutedTrackIds.has(trackId)) { audio.pause(); continue }
       const duration = getClipTimelineDuration(clip)
       const offset = playhead - (Number(clip.timelineStart) || 0)
       const isActive = offset >= 0 && offset < duration
@@ -73,9 +76,9 @@ export default function PreviewPanel({ activeInfo, clips = [], videoRef, playhea
     for (const [id, audio] of audioRefs.current) {
       if (!activeAudioIds.has(id) && !clips.some((clip) => clip.id === id && clip.type === 'audio')) audio.pause()
     }
-  }, [clips, playhead, playing])
+  }, [clips, tracks, playhead, playing])
   const renderClip = (clip, isTimeline = false) => clip ? clip.type === 'video' ? (
-    <video ref={isTimeline ? videoRef : undefined} src={clip.src} muted playsInline controls={!isTimeline} onLoadedMetadata={isTimeline ? onLoadedMetadata : undefined} onTimeUpdate={isTimeline ? onVideoTime : undefined} onEnded={isTimeline ? onVideoEnded : undefined} style={{ filter: gradeFilter(clip.grade) }} />
+    <video key={clip.id} ref={isTimeline ? videoRef : undefined} src={clip.src} muted playsInline controls={!isTimeline} onLoadedMetadata={isTimeline ? onLoadedMetadata : undefined} onTimeUpdate={isTimeline ? onVideoTime : undefined} onEnded={isTimeline ? onVideoEnded : undefined} style={{ filter: gradeFilter(clip.grade) }} />
   ) : <img src={clip.src} alt="预览" style={{ filter: gradeFilter(clip.grade) }} /> : <div className="edit-preview-placeholder"><Clapperboard size={38} /><span>{isTimeline ? '从素材库添加镜头开始剪辑' : '选择一个片段预览'}</span></div>
   return (
     <section className="editing-preview-column">

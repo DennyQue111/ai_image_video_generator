@@ -1,4 +1,4 @@
-import { Film, Music2, Pause, Play, Shrink, Maximize2, Plus, Minus, SlidersHorizontal, AudioLines, ChevronRight } from 'lucide-react'
+import { Film, Music2, Pause, Play, Shrink, Maximize2, Plus, Minus, SlidersHorizontal, AudioLines, ChevronRight, CircleSlash } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { formatTime, formatTimecode } from '../utils/format'
 import { getClipTimelineDuration } from '../utils/retime'
@@ -44,7 +44,7 @@ function AudioWaveform({ clip }) {
   </>
 }
 
-export default function TimelinePanel({ clips, tracks, selectedId, selectedIds = [], activeClipId, playhead, totalDuration, onSelectClip, onSelectClips, onClearSelection, onPreviewClip, onSetPlayhead, onMoveClip, onTrimClip, onSetClipSpeed, onResizeClipWithSpeed, onSeparateAudio, onAddTrack, onRemoveTrack, playing, onTogglePlayback, compactClips, onToggleCompact, zoomPercent, onZoomChange, style, frameRate = 24, onNudgePlayhead, onNudgeClip }) {
+export default function TimelinePanel({ clips, tracks, selectedId, selectedIds = [], activeClipId, playhead, totalDuration, onSelectClip, onSelectClips, onClearSelection, onPreviewClip, onSetPlayhead, onMoveClip, onTrimClip, onSetClipSpeed, onResizeClipWithSpeed, onSeparateAudio, onAddTrack, onRemoveTrack, onUpdateTrack, playing, onTogglePlayback, compactClips, onToggleCompact, zoomPercent, onZoomChange, style, frameRate = 24, onNudgePlayhead, onNudgeClip }) {
   const scrubPointerId = useRef(null)
   const trackGesture = useRef(null)
   const clipDrag = useRef(null)
@@ -59,6 +59,8 @@ export default function TimelinePanel({ clips, tracks, selectedId, selectedIds =
   const scrollRef = useRef(null)
   const [viewportWidth, setViewportWidth] = useState(720)
   const [focused, setFocused] = useState(false)
+  const [editingTrackId, setEditingTrackId] = useState(null)
+  const [trackNameDraft, setTrackNameDraft] = useState('')
   const pixelsPerSecond = MAX_PPS - (zoomPercent / 100) * (MAX_PPS - MIN_PPS)
   const trackWidth = Math.max(totalDuration * pixelsPerSecond, viewportWidth - 95, 720)
   const rulerCount = Math.max(1, Math.ceil(trackWidth / (pixelsPerSecond * 5)))
@@ -334,22 +336,24 @@ export default function TimelinePanel({ clips, tracks, selectedId, selectedIds =
         </div>
       </div>
       <div className="timeline-scroll" ref={scrollRef}>
-        <div className="timeline-ruler" style={{ width: 95 + trackWidth, '--timeline-pps': `${pixelsPerSecond}px`, '--timeline-tick': `${pixelsPerSecond * 5}px` }}>
+        <div className="timeline-ruler" style={{ width: 95 + trackWidth, '--timeline-pps': `${pixelsPerSecond}px`, '--timeline-tick': `${pixelsPerSecond * 5}px`, '--timeline-frame': `${pixelsPerSecond / frameRate}px` }}>
+          {pixelsPerSecond / frameRate >= 3 && <div className="timeline-frame-ticks" aria-hidden="true" />}
           <span className="timeline-ruler-gutter">00:00</span>
           {Array.from({ length: rulerCount }, (_, index) => <span key={index + 1}>{formatTimecode((index + 1) * 5, frameRate)}</span>)}
         </div>
         {tracks.map((track) => {
           const trackClips = clips.filter((clip) => (clip.trackId || (clip.type === 'audio' ? 'audio-1' : 'video-1')) === track.id && (track.type === 'audio' ? clip.type === 'audio' : clip.type !== 'audio'))
           return <div className="timeline-row" key={track.id}>
-            <div className="timeline-track-label" onPointerDown={(event) => { if (!event.target.closest('button')) onClearSelection?.() }}>
+            <div className={`timeline-track-label ${track.muted ? 'muted' : ''}`} onPointerDown={(event) => { if (!event.target.closest('button,input')) onClearSelection?.() }}>
               <div className="timeline-track-controls">
                 <button className="timeline-add-track" title={track.type === 'video' ? '在上方添加视频轨道' : '在下方添加音频轨道'} aria-label={track.type === 'video' ? '在上方添加视频轨道' : '在下方添加音频轨道'} onClick={() => onAddTrack(track.type, track.id)}><Plus size={13} /></button>
                 <button className="timeline-remove-track" title={tracks.filter((item) => item.type === track.type).length <= 1 ? '至少保留一条该类型轨道' : '删除此轨道'} aria-label="删除此轨道" disabled={tracks.filter((item) => item.type === track.type).length <= 1} onClick={() => onRemoveTrack(track.id)}><Minus size={13} /></button>
               </div>
-              {track.type === 'video' ? <Film size={14} /> : <Music2 size={14} />}<span>{track.name}</span>
+              {track.type === 'audio' && <button className={`timeline-mute-track ${track.muted ? 'active' : ''}`} title={track.muted ? '取消此轨道静音' : '静音此轨道'} aria-label={track.muted ? '取消此轨道静音' : '静音此轨道'} onClick={() => onUpdateTrack(track.id, { muted: !track.muted })}><CircleSlash size={13} /></button>}
+              {track.type === 'video' ? <Film size={14} /> : <Music2 size={14} />}{editingTrackId === track.id ? <input autoFocus className="timeline-track-name-input" value={trackNameDraft} onChange={(event) => setTrackNameDraft(event.target.value)} onBlur={() => { const name = trackNameDraft.trim(); if (name) onUpdateTrack(track.id, { name }); setEditingTrackId(null) }} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') setEditingTrackId(null) }} /> : <span title="双击编辑轨道名称" onDoubleClick={() => { setTrackNameDraft(track.name); setEditingTrackId(track.id) }}>{track.name}</span>}
             </div>
             <div
-              className={`timeline-track ${track.type === 'audio' ? 'audio-track' : ''}`}
+              className={`timeline-track ${track.type === 'audio' ? 'audio-track' : ''} ${track.muted ? 'muted' : ''}`}
               data-track-id={track.id}
               data-track-type={track.type}
               style={{ width: trackWidth, '--timeline-pps': `${pixelsPerSecond}px`, '--timeline-tick': `${pixelsPerSecond * 5}px` }}
@@ -366,7 +370,9 @@ export default function TimelinePanel({ clips, tracks, selectedId, selectedIds =
                 const leftDelta = trim?.edge === 'left' ? Math.max(-clip.timelineStart, -clip.start / sourcePerTimelineSecond, Math.min(baseDuration - 1 / frameRate, previewDelta)) : 0
                 const rightDelta = trim?.edge === 'right' ? Math.max(-baseDuration + 1 / frameRate, Math.min(((clip.sourceDuration || clip.end) - clip.end) / sourcePerTimelineSecond, previewDelta)) : 0
                 const speedPreview = speedDragPreview?.clipIds?.includes(clip.id) ? speedDragPreview : null
-                const width = Math.max(compactClips ? 12 : 24, ((speedPreview?.timelineDuration ?? baseDuration) - leftDelta + rightDelta) * pixelsPerSecond)
+                const displayStartFrame = Math.round(((speedPreview?.timelineStart ?? clip.timelineStart) + leftDelta) * frameRate)
+                const displayEndFrame = Math.round(((speedPreview?.timelineStart ?? clip.timelineStart) + (speedPreview?.timelineDuration ?? baseDuration) + rightDelta) * frameRate)
+                const width = Math.max(0, (displayEndFrame - displayStartFrame) / frameRate * pixelsPerSecond)
                 return <button
                   key={clip.id}
                   onPointerDown={(event) => handleClipPointerDown(event, clip)}
@@ -381,7 +387,7 @@ export default function TimelinePanel({ clips, tracks, selectedId, selectedIds =
                   onDoubleClick={() => { if (clip.type === 'video') onPreviewClip?.(clip) }}
                   data-clip-id={clip.id}
                   className={`timeline-clip ${clip.type === 'audio' ? 'audio-clip' : ''} ${selectedIds.includes(clip.id) || selectedId === clip.id ? 'selected' : ''} ${activeClipId === clip.id ? 'under-playhead' : ''}`}
-                  style={{ width, left: ((speedPreview?.timelineStart ?? clip.timelineStart) + leftDelta) * pixelsPerSecond }}
+                  style={{ width, left: displayStartFrame / frameRate * pixelsPerSecond }}
                   title={clip.name}
                 >
                   {clip.type === 'audio' ? <><AudioWaveform clip={clip} /><span className="timeline-clip-label">{clip.name}</span></> : <><span className="timeline-clip-thumb">{clip.type === 'video' ? <video src={clip.src} muted preload="metadata" /> : <img src={clip.src} alt="" />}</span><span className="timeline-clip-label">{clip.name}</span></>}
