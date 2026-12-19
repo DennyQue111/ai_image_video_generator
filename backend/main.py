@@ -28,6 +28,7 @@ from routes.media import router as media_router
 from routes.projects import router as projects_router
 from routes.prompt_tools import router as prompt_tools_router
 from routes.runninghub import router as runninghub_router
+from routes.vfx_render import router as vfx_render_router
 from routes.shot_breakdown import router as shot_breakdown_router
 from routes.auth import router as auth_router
 from routes.public_api import router as public_api_router
@@ -71,7 +72,7 @@ async def require_api_identity(request: Request, call_next):
             if user and user.get("role") != "admin":
                 if path.startswith(("/api/shot_breakdowns", "/api/concepts")):
                     page = "shot_breakdown"
-                elif path.startswith(("/api/editing-projects", "/api/editing-media", "/api/editing-exports")):
+                elif path.startswith(("/api/editing-projects", "/api/editing-media", "/api/editing-exports", "/api/editing-color")):
                     page = "editing"
                 else:
                     page = "free_canvas"
@@ -123,6 +124,7 @@ app.include_router(public_api_router)
 app.include_router(image_tools_router)
 app.include_router(prompt_tools_router)
 app.include_router(runninghub_router)
+app.include_router(vfx_render_router)
 app.include_router(editing_studio_router)
 app.include_router(media_router)
 app.include_router(projects_router)

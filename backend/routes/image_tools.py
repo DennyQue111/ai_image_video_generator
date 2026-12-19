@@ -1,9 +1,12 @@
 """图像处理 API：超分、修补、提示词分析、细化与场景 HDR。"""
 import logging
+import uuid
+from io import BytesIO
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
+from PIL import Image, ImageDraw, ImageFont
 
 from constants import PROJECT_FILE_PATH, resolve_cache_path
 from services.comfyui_client import get_comfyui_client
@@ -333,6 +336,99 @@ class RefineGenerateRequest(BaseModel):
     model: str = Field("flux-kontext", description="图生图工作流：flux-kontext 或 flux2-scene")
     width: int = Field(0, ge=0, le=4096)
     height: int = Field(0, ge=0, le=4096)
+
+
+class ImageCropRequest(BaseModel):
+    image: str
+    chin_y: float = Field(..., ge=0.12, le=0.72)
+
+
+class ConceptSheetRequest(BaseModel):
+    body_image: str
+    back_image: str
+    face_image: str
+
+
+class SplitImageRequest(BaseModel):
+    image: str
+    rows: int = Field(2, ge=2, le=4)
+    columns: int = Field(2, ge=2, le=2)
+
+
+def _save_canvas_tool_image(image: Image.Image, prefix: str) -> dict:
+    target_dir = user_cache_root() / "freeCanvas" / "image-tools"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    filename = f"{prefix}_{uuid.uuid4().hex[:10]}.png"
+    target = target_dir / filename
+    image.save(target, format="PNG")
+    relative = target.relative_to(PROJECT_FILE_PATH).as_posix()
+    return {"filename": filename, "url": f"/static/projects/{relative}"}
+
+
+def _load_pil_image(url: str) -> Image.Image:
+    raw, _, _ = _resolve_image_data(_to_full_url(url))
+    return Image.open(BytesIO(raw)).convert("RGBA")
+
+
+@router.post("/api/concept-headless-body")
+async def concept_headless_body(request: ImageCropRequest):
+    """Crop a character image below the chin for concept-sheet composition."""
+    try:
+        image = _load_pil_image(request.image)
+        crop_y = round(max(.12, min(.72, request.chin_y)) * image.height)
+        result = image.crop((0, crop_y, image.width, image.height))
+        saved = _save_canvas_tool_image(result, "character_body")
+        return {"success": True, **saved, "width": result.width, "height": result.height}
+    except Exception as exc:
+        logger.exception("concept headless-body crop failed")
+        raise HTTPException(status_code=400, detail=f"无头身体裁切失败: {exc}") from exc
+
+
+@router.post("/api/concept-sheet")
+async def create_concept_sheet(request: ConceptSheetRequest):
+    """Compose front, back, and face-detail panels on the server."""
+    try:
+        body, back, face = (_load_pil_image(url) for url in (request.body_image, request.back_image, request.face_image))
+        canvas = Image.new("RGB", (2688, 1536), "#111827")
+        draw = ImageDraw.Draw(canvas)
+        font_path = Path("C:/Windows/Fonts/arial.ttf")
+        font = ImageFont.truetype(str(font_path), 34) if font_path.exists() else ImageFont.load_default()
+        label_font = ImageFont.truetype(str(font_path), 20) if font_path.exists() else ImageFont.load_default()
+        draw.text((56, 24), "CHARACTER CONCEPT · IDENTITY / COSTUME / FACE DETAIL", fill="#f8fafc", font=font)
+        panels = [(56,112,780,1368,"FRONT BODY"),(864,112,780,1368,"BACK VIEW"),(1672,112,960,1368,"FACE DETAIL · 2× SOURCE")]
+        for x,y,w,h,label in panels:
+            draw.rectangle((x,y,x+w,y+h), fill="#1f2937", outline="#475569", width=2)
+            draw.text((x+18,y+10), label, fill="#cbd5e1", font=label_font)
+        def contain(source, box):
+            x,y,w,h = box
+            source.thumbnail((w,h), Image.Resampling.LANCZOS)
+            canvas.paste(source, (x+(w-source.width)//2, y+(h-source.height)//2), source if source.mode == "RGBA" else None)
+        contain(body, (70,164,752,1300))
+        contain(back, (878,164,752,1300))
+        crop = face.crop((round(face.width*.25), 0, round(face.width*.75), round(face.height*.5)))
+        contain(crop, (1692,164,920,1278))
+        saved = _save_canvas_tool_image(canvas, "character_concept")
+        return {"success": True, **saved, "width": canvas.width, "height": canvas.height}
+    except Exception as exc:
+        logger.exception("concept sheet composition failed")
+        raise HTTPException(status_code=400, detail=f"概念图拼接失败: {exc}") from exc
+
+
+@router.post("/api/image-split")
+async def split_image(request: SplitImageRequest):
+    """Split an image into a 2x2 or 2x4 grid and persist each tile."""
+    try:
+        source = _load_pil_image(request.image)
+        results = []
+        tile_w, tile_h = source.width // request.columns, source.height // request.rows
+        for row in range(request.rows):
+            for col in range(request.columns):
+                tile = source.crop((col*tile_w, row*tile_h, (col+1)*tile_w if col < request.columns-1 else source.width, (row+1)*tile_h if row < request.rows-1 else source.height))
+                results.append({**_save_canvas_tool_image(tile, "split"), "row": row, "column": col, "width": tile.width, "height": tile.height})
+        return {"success": True, "images": results}
+    except Exception as exc:
+        logger.exception("image split failed")
+        raise HTTPException(status_code=400, detail=f"图片分割失败: {exc}") from exc
 
 
 @router.post("/api/refine-analyze")

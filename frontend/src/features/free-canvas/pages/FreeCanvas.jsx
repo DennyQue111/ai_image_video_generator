@@ -81,78 +81,6 @@ function formatErr(err) {
   return err?.message || String(err)
 }
 
-const loadCanvasImage = (src) => new Promise((resolve, reject) => {
-  const image = new window.Image()
-  image.crossOrigin = 'anonymous'
-  image.onload = () => resolve(image)
-  image.onerror = () => reject(new Error(`无法加载概念图素材：${src}`))
-  image.src = src
-})
-
-function drawContain(ctx, image, x, y, width, height) {
-  const scale = Math.min(width / image.naturalWidth, height / image.naturalHeight)
-  const drawWidth = image.naturalWidth * scale
-  const drawHeight = image.naturalHeight * scale
-  ctx.drawImage(image, x + (width - drawWidth) / 2, y + (height - drawHeight) / 2, drawWidth, drawHeight)
-}
-
-async function createConceptSheetBlob({ bodyUrl, backUrl, faceSourceUrl }) {
-  const [body, back, faceSource] = await Promise.all([bodyUrl, backUrl, faceSourceUrl].map(loadCanvasImage))
-  const canvas = document.createElement('canvas')
-  // 正面/背面源图是 768×1344；为避免在概念拼图中变成缩略图，两个身体面板按近原尺寸排版。
-  canvas.width = 2688
-  canvas.height = 1536
-  const ctx = canvas.getContext('2d')
-  ctx.fillStyle = '#111827'
-  ctx.fillRect(0, 0, canvas.width, canvas.height)
-  ctx.fillStyle = '#f8fafc'
-  ctx.font = '700 34px system-ui, sans-serif'
-  ctx.fillText('CHARACTER CONCEPT · IDENTITY / COSTUME / FACE DETAIL', 56, 60)
-  const panels = [
-    { x: 56, y: 112, width: 780, height: 1368, label: 'FRONT BODY' },
-    { x: 864, y: 112, width: 780, height: 1368, label: 'BACK VIEW' },
-    { x: 1672, y: 112, width: 960, height: 1368, label: 'FACE DETAIL · 2× SOURCE' },
-  ]
-  panels.forEach((panel) => {
-    ctx.fillStyle = '#1f2937'
-    ctx.fillRect(panel.x, panel.y, panel.width, panel.height)
-    ctx.strokeStyle = '#475569'
-    ctx.lineWidth = 2
-    ctx.strokeRect(panel.x, panel.y, panel.width, panel.height)
-    ctx.fillStyle = '#cbd5e1'
-    ctx.font = '600 20px system-ui, sans-serif'
-    ctx.fillText(panel.label, panel.x + 18, panel.y + 34)
-  })
-  drawContain(ctx, body, panels[0].x + 14, panels[0].y + 52, panels[0].width - 28, panels[0].height - 68)
-  drawContain(ctx, back, panels[1].x + 14, panels[1].y + 52, panels[1].width - 28, panels[1].height - 68)
-  // 脸部细节从图像最上沿向下取上半幅，优先保证头顶和头发完整；身体是否进入裁切不重要。
-  const cropHeight = Math.round(faceSource.naturalHeight * 0.5)
-  const cropWidth = Math.round(faceSource.naturalWidth * 0.5)
-  const cropX = Math.round(faceSource.naturalWidth * 0.25)
-  const cropY = 0
-  const facePanel = panels[2]
-  const innerX = facePanel.x + 20
-  const innerY = facePanel.y + 52
-  const innerWidth = facePanel.width - 40
-  const innerHeight = facePanel.height - 70
-  const cropScale = Math.min(innerWidth / cropWidth, innerHeight / cropHeight)
-  const drawWidth = cropWidth * cropScale
-  const drawHeight = cropHeight * cropScale
-  ctx.drawImage(faceSource, cropX, cropY, cropWidth, cropHeight, innerX + (innerWidth - drawWidth) / 2, innerY + (innerHeight - drawHeight) / 2, drawWidth, drawHeight)
-  return new Promise((resolve, reject) => canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('概念图拼接失败')), 'image/png'))
-}
-
-async function createHeadlessBodyBlob({ sourceUrl, chinY }) {
-  const source = await loadCanvasImage(sourceUrl)
-  const cropY = Math.round(Math.max(0.12, Math.min(0.72, chinY)) * source.naturalHeight)
-  const canvas = document.createElement('canvas')
-  canvas.width = source.naturalWidth
-  canvas.height = Math.max(1, source.naturalHeight - cropY)
-  const ctx = canvas.getContext('2d')
-  ctx.drawImage(source, 0, cropY, source.naturalWidth, source.naturalHeight - cropY, 0, 0, canvas.width, canvas.height)
-  return new Promise((resolve, reject) => canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('无头身体裁切失败')), 'image/png'))
-}
-
 export default function FreeCanvas() {
   const routerLocation = useLocation()
   const openedShotRef = useRef(null)
@@ -628,12 +556,9 @@ export default function FreeCanvas() {
       const detectedChinY = Number(headCropRes.data.chin_y)
       if (!Number.isFinite(detectedChinY)) throw new Error('Qwen3-VL 未返回有效下巴位置')
       const chinY = Math.max(0.12, Math.min(0.72, detectedChinY + chinAdjustment))
-      const bodyBlob = await createHeadlessBodyBlob({ sourceUrl: frontUrl, chinY })
-      const bodyFormData = new FormData()
-      bodyFormData.append('file', new File([bodyBlob], `character_body_${Date.now()}.png`, { type: 'image/png' }))
-      const bodyUploadRes = await axios.post('/api/upload-image', bodyFormData)
-      if (!bodyUploadRes.data.url) throw new Error('无头身体裁切结果上传失败')
-      const bodyUrl = bodyUploadRes.data.url
+      const bodyRes = await axios.post('/api/concept-headless-body', { image: frontUrl, chin_y: chinY })
+      if (!bodyRes.data.url) throw new Error('无头身体裁切结果生成失败')
+      const bodyUrl = bodyRes.data.url
       const bodyId = createNode(bodyUrl, `正面无头身体（下巴 ${Math.round(chinY * 100)}%）`, (source.x || 0) + (source.width || 256) + 540, source.y || 0, frontId)
 
       const upscaleRes = await axios.post('/api/upscale-image', { image_url: frontUrl, ratio: 2, model: 'comfyui-seedvr2' })
@@ -642,10 +567,7 @@ export default function FreeCanvas() {
       const upscaleUrl = upscaleItem.url || upscaleItem.local_url
       const upscaleId = createNode(upscaleUrl, '正面 2× 放大源图', (source.x || 0) + (source.width || 256) + 320, (source.y || 0) + 360, frontId)
 
-      const conceptBlob = await createConceptSheetBlob({ bodyUrl, backUrl, faceSourceUrl: upscaleUrl })
-      const formData = new FormData()
-      formData.append('file', new File([conceptBlob], `character_concept_${Date.now()}.png`, { type: 'image/png' }))
-      const uploadRes = await axios.post('/api/upload-image', formData)
+      const uploadRes = await axios.post('/api/concept-sheet', { body_image: bodyUrl, back_image: backUrl, face_image: upscaleUrl })
       if (!uploadRes.data.url) throw new Error('概念拼图上传失败')
       const conceptId = addNode({
         src: uploadRes.data.url,
@@ -807,61 +729,28 @@ export default function FreeCanvas() {
     if (!el) return
     setLoading(true)
     try {
-      const imgEl = new window.Image()
-      imgEl.crossOrigin = 'anonymous'
-      await new Promise((resolve, reject) => {
-        imgEl.onload = resolve
-        imgEl.onerror = () => reject(new Error('图片加载失败，无法分割'))
-        imgEl.src = el.src
-      })
-      const w = imgEl.naturalWidth
-      const h = imgEl.naturalHeight
-      const cols = 2
       const rows = mode === '8' ? 4 : 2
-      const tileW = Math.floor(w / cols)
-      const tileH = Math.floor(h / rows)
-      const regions = []
-      for (let row = 0; row < rows; row++) {
-        for (let col = 0; col < cols; col++) {
-          regions.push({
-            sx: col * tileW,
-            sy: row * tileH,
-            col,
-            row,
-          })
-        }
-      }
+      const splitRes = await axios.post('/api/image-split', { image: el.src, rows, columns: 2 })
+      const regions = splitRes.data.images || []
+      if (!regions.length) throw new Error('后端没有返回切图结果')
       const baseX = (el.x || 0) + (el.width || 256) + 80
       const baseY = el.y || 0
       const thumbMax = 200
 
       for (let i = 0; i < regions.length; i++) {
-        const r = regions[i]
-        const canvas = document.createElement('canvas')
-        canvas.width = tileW
-        canvas.height = tileH
-        const ctx = canvas.getContext('2d')
-        ctx.drawImage(imgEl, r.sx, r.sy, tileW, tileH, 0, 0, tileW, tileH)
-
-        // 转 blob → 上传后端 → 拿到 /static/... URL
-        const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'))
-        const formData = new FormData()
-        formData.append('file', blob, `split_${i}.png`)
-        const res = await axios.post('/api/upload-image', formData)
-        const imgUrl = res.data.url
-
         // 缩略图尺寸
-        let tw = tileW, th = tileH
+        const r = regions[i]
+        let tw = r.width, th = r.height
         if (tw > thumbMax || th > thumbMax) {
           const ratio = Math.min(thumbMax / tw, thumbMax / th)
           tw = Math.round(tw * ratio)
           th = Math.round(th * ratio)
         }
         const resultId = addNode({
-          src: imgUrl,
+          src: r.url,
           width: tw,
           height: th,
-          position: { x: baseX + r.col * (thumbMax + 20), y: baseY + r.row * (thumbMax + 20) },
+          position: { x: baseX + r.column * (thumbMax + 20), y: baseY + r.row * (thumbMax + 20) },
         })
         addEdgeBetween(el.id, resultId)
       }

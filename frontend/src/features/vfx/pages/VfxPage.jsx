@@ -15,7 +15,6 @@ import { nodeTypes } from '../nodes'
 import { initialEdges, initialNodes, makeLightningNode, makeMaskNode, makeTextNode, makeTransformNode } from '../nodes/definitions'
 import NodeProperties from '../properties/NodeProperties'
 import { resolveComposition } from '../rendering/graph'
-import drawComposition from '../rendering/drawComposition'
 import VfxPreview, { VfxPreviewBoundary } from '../preview/VfxPreview'
 
 const snapshotGraph = (nodes, edges, duration = 120, frameRate = 24) => ({
@@ -41,7 +40,6 @@ export default function VfxPage() {
   const [exportMessage, setExportMessage] = useState('')
   const [previewRenderVersion, setPreviewRenderVersion] = useState(0)
   const [previewRendering, setPreviewRendering] = useState(false)
-  const exportCanvasRef = useRef(null)
   const [currentFrame, setCurrentFrame] = useState(0)
   const [playing, setPlaying] = useState(false)
   const [draggingPlayhead, setDraggingPlayhead] = useState(false)
@@ -192,46 +190,21 @@ export default function VfxPage() {
       setSaving(false)
     }
   }
-  const renderCanvasFrame = (canvas, frame) => {
-    const context = canvas.getContext('2d')
-    if (context) drawComposition(context, composition, frame)
-  }
   const exportVfx = async () => {
     if (!composition || !hasOutputConnection || exporting) return
-    const canvas = exportCanvasRef.current
-    if (!canvas?.captureStream || !window.MediaRecorder || !window.MediaRecorder.isTypeSupported('video/webm')) {
-      setExportMessage('当前浏览器不支持 WebM 视频导出。')
-      return
-    }
     setExporting(true)
-    setExportMessage('正在渲染动画…')
+    setExportMessage('正在由后端渲染动画…')
     try {
-      const stream = canvas.captureStream(0)
-      const track = stream.getVideoTracks()[0]
-      if (!track?.requestFrame) throw new Error('当前浏览器不支持逐帧导出，请使用支持 requestFrame 的 Chromium 浏览器。')
-      const chunks = []
-      const mimeType = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'].find((type) => MediaRecorder.isTypeSupported(type))
-      const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined)
-      recorder.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data) }
-      const stopped = new Promise((resolve, reject) => {
-        recorder.onstop = resolve
-        recorder.onerror = () => reject(new Error('WebM 编码失败'))
+      const response = await axios.post('/api/vfx-render/export', {
+        nodes: nodes.map(({ selected: _selected, dragging: _dragging, ...node }) => node),
+        edges,
+        duration_frames: duration,
+        frame_rate: frameRate,
+        name: projectName,
+        width: 1920,
+        height: 1080,
       })
-      recorder.start()
-      for (let frame = 0; frame <= duration; frame += 1) {
-        renderCanvasFrame(canvas, frame)
-        track.requestFrame()
-        await new Promise((resolve) => window.setTimeout(resolve, 1000 / frameRate))
-      }
-      recorder.stop()
-      await stopped
-      stream.getTracks().forEach((item) => item.stop())
-      const blob = new Blob(chunks, { type: mimeType || 'video/webm' })
-      const form = new FormData()
-      const safeName = projectName.trim().replace(/[\\/:*?"<>|]/g, '_') || 'VFX'
-      form.append('file', new File([blob], `${safeName}.webm`, { type: 'video/webm' }))
-      const response = await axios.post('/api/editing-media/upload', form)
-      setExportMessage(`已导出到剪辑台素材库：${response.data.filename || `${safeName}.webm`}`)
+      setExportMessage(`已导出到剪辑台素材库：${response.data.filename || `${projectName || 'VFX'}.webm`}`)
       window.dispatchEvent(new CustomEvent('vfx:asset-exported', { detail: response.data }))
     } catch (error) {
       setExportMessage(error.response?.data?.detail || error.message || '导出失败')
@@ -335,7 +308,7 @@ export default function VfxPage() {
         <section className="vfx-preview">
           <div className="vfx-section-title"><strong>效果预览</strong><span>合成输出 · 16:9</span></div>
           <div className="vfx-preview-screen">
-            {composition || selected?.type === 'vfxMask' || selected?.type === 'vfxLightning' ? <VfxPreviewBoundary><VfxPreview composition={composition} frame={currentFrame} selectedNode={selected} renderVersion={previewRenderVersion} width={960} height={540} onUpdateNode={updateNode} /></VfxPreviewBoundary> : <div className="vfx-preview-empty">将图层连接到“合成”节点即可预览。</div>}
+            {composition || selected?.type === 'vfxMask' || selected?.type === 'vfxLightning' ? <VfxPreviewBoundary><VfxPreview composition={composition} nodes={nodes} edges={edges} frame={currentFrame} selectedNode={selected} renderVersion={previewRenderVersion} width={960} height={540} onUpdateNode={updateNode} /></VfxPreviewBoundary> : <div className="vfx-preview-empty">将图层连接到“合成”节点即可预览。</div>}
           </div>
           <div className="vfx-preview-render-row"><button onClick={() => { setPreviewRendering(true); requestAnimationFrame(() => { setPreviewRenderVersion((version) => version + 1); window.setTimeout(() => setPreviewRendering(false), 500) }) }} disabled={!composition || previewRendering}><Play size={13} />{previewRendering ? '渲染中…' : '渲染预览'}</button><span>渲染当前帧 · {currentFrame}</span></div>
           <small>{composition ? `预览合成结果 · 主输入 ${Math.round(composition.mix * 100)}%` : '将图层连接到“合成”节点即可预览。'}</small>
@@ -377,7 +350,6 @@ export default function VfxPage() {
         </div>
       </div>
     </section>
-    <canvas ref={exportCanvasRef} width="1920" height="1080" className="vfx-export-canvas" aria-hidden="true" />
     <footer className="vfx-status">VFX 图表 · {nodes.length} 个节点 · {edges.length} 条连接 <span>{saveStatus || '节点、连接、参数和关键帧可通过“保存”写入项目 JSON'}</span></footer>
   </main>
 }

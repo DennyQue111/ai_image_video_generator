@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react'
-import drawComposition from '../rendering/drawComposition'
+import axios from 'axios'
 import { evaluatedMaskData, maskWorldPoints } from '../rendering/graph'
 
 export class VfxPreviewBoundary extends React.Component {
@@ -12,19 +12,26 @@ export class VfxPreviewBoundary extends React.Component {
   }
 }
 
-export default function VfxPreview({ composition, frame, width = 960, height = 540, selectedNode, renderVersion = 0, onUpdateNode }) {
-  const canvasRef = useRef(null)
+export default function VfxPreview({ composition, frame, width = 960, height = 540, selectedNode, nodes = [], edges = [], renderVersion = 0, onUpdateNode }) {
+  const [renderedUrl, setRenderedUrl] = React.useState('')
+  const [renderError, setRenderError] = React.useState('')
   const svgRef = useRef(null)
   const maskDrag = useRef(null)
 
   useEffect(() => {
-    const canvas = canvasRef.current
-    const context = canvas?.getContext('2d')
-    if (!canvas || !context) return
-    canvas.width = width
-    canvas.height = height
-    drawComposition(context, composition, frame)
-  }, [composition, frame, height, renderVersion, width])
+    let objectUrl = ''
+    let cancelled = false
+    setRenderError('')
+    if (!composition) { setRenderedUrl(''); return undefined }
+    axios.post('/api/vfx-render/frame', { nodes, edges, frame, width, height }, { responseType: 'blob' })
+      .then(({ data }) => {
+        if (cancelled) return
+        objectUrl = URL.createObjectURL(data)
+        setRenderedUrl(objectUrl)
+      })
+      .catch((error) => { if (!cancelled) setRenderError(error.response?.data?.detail || error.message || '预览渲染失败') })
+    return () => { cancelled = true; if (objectUrl) URL.revokeObjectURL(objectUrl) }
+  }, [composition, edges, frame, height, nodes, renderVersion, width])
 
   const editableMask = selectedNode?.type === 'vfxMask' ? evaluatedMaskData(selectedNode, frame) : null
   const points = editableMask ? maskWorldPoints(editableMask, 1000, 562.5) : []
@@ -66,7 +73,8 @@ export default function VfxPreview({ composition, frame, width = 960, height = 5
   const endDrag = () => { maskDrag.current = null }
 
   return <div className="vfx-webgl-stage">
-    <canvas ref={canvasRef} className="vfx-preview-canvas" width={width} height={height} />
+    {renderedUrl && <img src={renderedUrl} className="vfx-preview-canvas" width={width} height={height} alt="VFX 后端渲染预览" />}
+    {renderError && <div className="vfx-preview-error">预览渲染出错：{renderError}</div>}
     {editableMask && <svg ref={svgRef} className="vfx-mask-overlay is-editing" viewBox="0 0 1000 562.5" preserveAspectRatio="none" onPointerDown={addMaskPoint} onPointerMove={movePointer} onPointerUp={endDrag} onPointerCancel={endDrag} onWheel={(event) => { event.preventDefault(); onUpdateNode(selectedNode.id, { scale: Math.max(0.05, Math.min(10, (selectedNode.data.scale ?? 1) * Math.exp(-event.deltaY * 0.001))) }) }}>
       {overlayPath && <path d={overlayPath} className="vfx-mask-path" onPointerDown={(event) => startDrag(event, 'move')} />}
       {editableMask.shape === 'custom' && points.map((point, index) => <circle key={index} cx={point.x} cy={point.y} r="9" className="vfx-mask-point" onPointerDown={(event) => startDrag(event, 'point', index)} />)}

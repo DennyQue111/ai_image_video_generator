@@ -48,7 +48,8 @@
 .vfx-preview-render-row button { display: inline-flex; align-items: center; gap: 5px; padding: 5px 8px; color: #e0e7ff; background: #28234a; border: 1px solid #6254a8; border-radius: 4px; cursor: pointer; font-size: 10px; }
 .vfx-preview-render-row button:disabled { opacity: .55; cursor: wait; }
 .vfx-preview-render-row span { color: #8291a9; font-size: 9px; }
-.vfx-webgl-stage, .vfx-webgl-stage canvas { display: block; width: 100%; height: 100%; }
+.vfx-webgl-stage, .vfx-webgl-stage canvas, .vfx-webgl-stage img { display: block; width: 100%; height: 100%; }
+.vfx-webgl-stage img { object-fit: contain; }
 .vfx-webgl-stage { position: relative; overflow: hidden; }
 .vfx-selection-overlay { position: absolute; z-index: 5; box-sizing: border-box; border: 1px solid #38bdf8; outline: 1px dashed #e0f2fe; pointer-events: none; box-shadow: 0 0 0 9999px #02061718; }
 .vfx-selection-overlay span { position: absolute; left: 0; top: -18px; padding: 2px 5px; color: #07111f; background: #7dd3fc; border-radius: 3px 3px 0 0; font-size: 9px; white-space: nowrap; }

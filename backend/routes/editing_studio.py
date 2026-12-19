@@ -121,6 +121,56 @@ class WaveformRequest(BaseModel):
     asset_id: str
 
 
+class ColorAnalyzeRequest(BaseModel):
+    asset_id: str
+    time: float = 0
+
+
+class ColorMatchRequest(BaseModel):
+    target_asset_id: str
+    reference_asset_id: str
+    target_time: float = 0
+    reference_time: float = 0
+
+
+def _sample_rgb_stats(media_path: Path, time_seconds: float):
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise HTTPException(status_code=503, detail="未找到 FFmpeg")
+    result = subprocess.run([ffmpeg, "-v", "error", "-ss", str(max(0, time_seconds)), "-i", str(media_path), "-frames:v", "1", "-vf", "scale=64:64:flags=area", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"], capture_output=True, timeout=30)
+    if result.returncode or not result.stdout:
+        raise HTTPException(status_code=422, detail="无法读取该时间点的视频画面")
+    pixels = result.stdout
+    count = len(pixels) // 3
+    means = [sum(pixels[channel::3]) / count for channel in range(3)]
+    variances = [sum((pixels[i * 3 + channel] - means[channel]) ** 2 for i in range(count)) / count for channel in range(3)]
+    lumas = sorted((pixels[i * 3] * .2126 + pixels[i * 3 + 1] * .7152 + pixels[i * 3 + 2] * .0722) for i in range(count))
+    return {"mean_rgb": means, "std_rgb": [value ** .5 for value in variances], "luma_p10": lumas[int((count - 1) * .10)], "luma_p50": lumas[int((count - 1) * .50)], "luma_p90": lumas[int((count - 1) * .90)]}
+
+
+@router.post("/api/editing-color/analyze")
+async def analyze_editing_color(request: ColorAnalyzeRequest):
+    media_path = resolve_owned_cache_path(request.asset_id)
+    if not media_path.is_file():
+        raise HTTPException(status_code=404, detail="视频素材不存在")
+    return {"success": True, "time": request.time, "stats": _sample_rgb_stats(media_path, request.time)}
+
+
+@router.post("/api/editing-color/match")
+async def match_editing_color(request: ColorMatchRequest):
+    target = resolve_owned_cache_path(request.target_asset_id)
+    reference = resolve_owned_cache_path(request.reference_asset_id)
+    if not target.is_file() or not reference.is_file():
+        raise HTTPException(status_code=404, detail="目标或参考视频不存在")
+    a = _sample_rgb_stats(target, request.target_time)
+    b = _sample_rgb_stats(reference, request.reference_time)
+    mean = lambda values: sum(values) / len(values)
+    ratio = max(.65, min(1.5, mean(b["mean_rgb"]) / max(1, mean(a["mean_rgb"]))))
+    warmth = max(-20, min(20, ((b["mean_rgb"][0] - b["mean_rgb"][2]) - (a["mean_rgb"][0] - a["mean_rgb"][2])) * .22))
+    grade = {"brightness": round(100 * ratio, 2), "contrast": 100, "saturation": 100, "warmth": round(warmth, 2), "hue": 0, "match_method": "rgb_mean_sdr_v1"}
+    return {"success": True, "grade": grade, "target_stats": a, "reference_stats": b}
+
+
 def _run_editing_export(export_id: str, request_data: dict):
     state = _EDITING_EXPORTS[export_id]
     export_root = Path(request_data["_export_root"])
@@ -201,7 +251,16 @@ def _run_editing_export(export_id: str, request_data: dict):
                 source_read_duration = min(duration * speed, source_available)
                 if source_read_duration <= 0:
                     raise ValueError(f"片段没有可播放的源视频内容：{clip.get('name', asset_id)}")
-                filters.append(f"[{input_index}:v]trim=start={source_start}:duration={source_read_duration},setpts=(PTS-STARTPTS)/{speed:.6f},scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p,tpad=stop_mode=clone:stop_duration={duration:.9f},trim=duration={duration:.9f},setpts=PTS-STARTPTS[v{index}]")
+                grade = clip.get("grade") or {}
+                brightness = max(.5, min(1.5, float(grade.get("brightness", 100)) / 100))
+                contrast = max(0, min(2, float(grade.get("contrast", 100)) / 100))
+                saturation = max(0, min(2, float(grade.get("saturation", 100)) / 100))
+                warmth = max(-.2, min(.2, float(grade.get("warmth", 0)) / 100))
+                hue = max(-30, min(30, float(grade.get("hue", 0))))
+                color_filters = f",eq=brightness={brightness-1:.5f}:contrast={contrast:.5f}:saturation={saturation:.5f},hue=h={hue:.3f}"
+                if warmth:
+                    color_filters += f",colorbalance=rs={warmth:.4f}:bs={-warmth:.4f}:rm={warmth*.5:.4f}:bm={-warmth*.5:.4f}"
+                filters.append(f"[{input_index}:v]trim=start={source_start}:duration={source_read_duration},setpts=(PTS-STARTPTS)/{speed:.6f}{color_filters},scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p,tpad=stop_mode=clone:stop_duration={duration:.9f},trim=duration={duration:.9f},setpts=PTS-STARTPTS[v{index}]")
                 video_segments.append(f"[v{index}]")
             if mode == "audio" and clip.get("type") == "audio":
                 source_start = float(clip.get("start", 0))
