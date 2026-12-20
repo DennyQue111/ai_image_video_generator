@@ -10,8 +10,9 @@ const MAX_PPS = 180
 function AudioWaveform({ clip }) {
   const [waveformUrl, setWaveformUrl] = useState(null)
   const [waveformStatus, setWaveformStatus] = useState(clip.assetId ? 'queued' : 'no_audio')
-  const sourceSpan = Math.max(0.001, Number(clip.end) - Number(clip.start))
-  const sourceDuration = Math.max(sourceSpan, Number(clip.sourceDuration) || Number(clip.end) || sourceSpan)
+  const sourceStart = Math.max(0, Number(clip.start) || 0)
+  const sourceEnd = Math.max(sourceStart, Number(clip.end) || sourceStart)
+  const sourceDuration = Math.max(sourceEnd, Number(clip.sourceDuration) || sourceEnd, 0.001)
 
   useEffect(() => {
     let active = true
@@ -26,18 +27,18 @@ function AudioWaveform({ clip }) {
     return () => { active = false; request.unsubscribe() }
   }, [clip.assetId])
 
+  const sourceSpan = Math.max(0.001, sourceEnd - sourceStart)
   return <>
-    {waveformUrl && <img
+    {waveformUrl && <div className="timeline-audio-wave-viewport" aria-hidden="true"><img
       className="timeline-audio-wave"
       src={waveformUrl}
       alt=""
-      aria-hidden="true"
       draggable="false"
       style={{
-        left: `${-(Number(clip.start) || 0) / sourceSpan * 100}%`,
         width: `${sourceDuration / sourceSpan * 100}%`,
+        transform: `translateX(${-sourceStart / sourceDuration * 100}%)`,
       }}
-    />}
+    /></div>}
     {!waveformUrl && <span className={`timeline-audio-wave-status ${waveformStatus}`} title={waveformStatus === 'failed' ? '波形生成失败，请检查后端 FFmpeg 日志' : ''}>
       {waveformStatus === 'queued' || waveformStatus === 'processing' ? '波形生成中…' : waveformStatus === 'no_audio' ? '无音轨' : '波形生成失败'}
     </span>}
@@ -59,6 +60,7 @@ export default function TimelinePanel({ clips, tracks, selectedId, selectedIds =
   const scrollRef = useRef(null)
   const [viewportWidth, setViewportWidth] = useState(720)
   const [focused, setFocused] = useState(false)
+  const [pointerInsideTimeline, setPointerInsideTimeline] = useState(false)
   const [editingTrackId, setEditingTrackId] = useState(null)
   const [trackNameDraft, setTrackNameDraft] = useState('')
   const pixelsPerSecond = MAX_PPS - (zoomPercent / 100) * (MAX_PPS - MIN_PPS)
@@ -67,7 +69,15 @@ export default function TimelinePanel({ clips, tracks, selectedId, selectedIds =
 
   useEffect(() => {
     const handleKeyDown = (event) => {
-      if (!focused || event.altKey || event.metaKey || ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target?.tagName)) return
+      const target = event.target
+      const editingText = target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))
+      if (event.altKey || event.metaKey || editingText) return
+      if (event.code === 'Space' && (pointerInsideTimeline || focused)) {
+        event.preventDefault()
+        onTogglePlayback()
+        return
+      }
+      if (!focused) return
       if (event.ctrlKey && event.key.toLowerCase() === 'r') {
         if (!selectedId) return
         event.preventDefault()
@@ -99,7 +109,7 @@ export default function TimelinePanel({ clips, tracks, selectedId, selectedIds =
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [focused, selectedId, speedBarClipId, clips, playhead, onSelectClips, onNudgeClip, onNudgePlayhead])
+  }, [focused, pointerInsideTimeline, onTogglePlayback, selectedId, speedBarClipId, clips, playhead, onSelectClips, onNudgeClip, onNudgePlayhead])
 
   useEffect(() => {
     if (!contextMenu) return undefined
@@ -322,7 +332,7 @@ export default function TimelinePanel({ clips, tracks, selectedId, selectedIds =
   }
 
   return (
-    <section className={`editing-timeline ${compactClips ? 'compact' : ''} ${focused ? 'keyboard-focused' : ''}`} style={style} onPointerDownCapture={() => setFocused(true)} onFocusCapture={() => setFocused(true)} onBlurCapture={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false) }}>
+    <section className={`editing-timeline ${compactClips ? 'compact' : ''} ${focused ? 'keyboard-focused' : ''}`} style={style} onPointerEnter={() => setPointerInsideTimeline(true)} onPointerLeave={() => setPointerInsideTimeline(false)} onPointerDownCapture={() => setFocused(true)} onFocusCapture={() => setFocused(true)} onBlurCapture={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false) }}>
       <div className="timeline-header">
         <strong>时间线</strong>
         <div className="timeline-actions">
@@ -386,7 +396,7 @@ export default function TimelinePanel({ clips, tracks, selectedId, selectedIds =
                   }}
                   onDoubleClick={() => { if (clip.type === 'video') onPreviewClip?.(clip) }}
                   data-clip-id={clip.id}
-                  className={`timeline-clip ${clip.type === 'audio' ? 'audio-clip' : ''} ${selectedIds.includes(clip.id) || selectedId === clip.id ? 'selected' : ''} ${activeClipId === clip.id ? 'under-playhead' : ''}`}
+                  className={`timeline-clip ${clip.type === 'audio' ? 'audio-clip' : ''} ${selectedIds.includes(clip.id) || selectedId === clip.id || Boolean(clip.linkedClipId && clips.find((item) => item.id === clip.linkedClipId && !item.audioSeparated && item.type === 'video' && (selectedId === item.id || selectedIds.includes(item.id)))) || Boolean(clip.type === 'video' && !clip.audioSeparated && clips.some((item) => item.type === 'audio' && item.linkedClipId === clip.id && (selectedId === item.id || selectedIds.includes(item.id)))) ? 'selected' : ''} ${activeClipId === clip.id ? 'under-playhead' : ''}`}
                   style={{ width, left: displayStartFrame / frameRate * pixelsPerSecond }}
                   title={clip.name}
                 >

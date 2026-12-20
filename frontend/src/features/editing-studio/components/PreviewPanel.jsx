@@ -9,16 +9,35 @@ export default function PreviewPanel({ activeInfo, clips = [], tracks = [], vide
   const [sourceDuration, setSourceDuration] = useState(0)
   const audioRefs = useRef(new Map())
   const audioRefCallbacks = useRef(new Map())
+  const audioGraph = useRef(null)
   const mutedTrackIds = new Set(tracks.filter((track) => track.type === 'audio' && track.muted).map((track) => track.id))
+  const connectAudio = (clipId, element) => {
+    if (!element) {
+      audioRefs.current.delete(clipId)
+      audioRefCallbacks.current.delete(clipId)
+      return
+    }
+    audioRefs.current.set(clipId, element)
+    if (!audioGraph.current) {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext
+      if (!AudioContextClass) return
+      audioGraph.current = { context: new AudioContextClass(), nodes: new Map() }
+    }
+    const graph = audioGraph.current
+    if (!graph.nodes.has(clipId)) {
+      try {
+        const source = graph.context.createMediaElementSource(element)
+        const gain = graph.context.createGain()
+        source.connect(gain).connect(graph.context.destination)
+        graph.nodes.set(clipId, { element, source, gain })
+      } catch (error) {
+        console.warn('Unable to connect timeline audio gain node', error)
+      }
+    }
+  }
   const getAudioRef = (clipId) => {
     if (!audioRefCallbacks.current.has(clipId)) {
-      audioRefCallbacks.current.set(clipId, (element) => {
-        if (element) audioRefs.current.set(clipId, element)
-        else {
-          audioRefs.current.delete(clipId)
-          audioRefCallbacks.current.delete(clipId)
-        }
-      })
+      audioRefCallbacks.current.set(clipId, (element) => connectAudio(clipId, element))
     }
     return audioRefCallbacks.current.get(clipId)
   }
@@ -56,6 +75,28 @@ export default function PreviewPanel({ activeInfo, clips = [], tracks = [], vide
       // can leave it repeatedly playing the final silent audio frame.
       if (audio.readyState < 1) continue
       audio.playbackRate = speed
+      const keyframes = Array.isArray(clip.volumeKeyframes) ? clip.volumeKeyframes : []
+      const localTime = Math.max(0, offset)
+      let volumeDb = Number.isFinite(Number(clip.volumeDb)) ? Number(clip.volumeDb) : 0
+      if (keyframes.length) {
+        const sorted = [...keyframes].sort((a, b) => a.time - b.time)
+        const before = [...sorted].reverse().find((keyframe) => keyframe.time <= localTime)
+        const after = sorted.find((keyframe) => keyframe.time >= localTime)
+        if (before && after && before !== after) {
+          const ratio = (localTime - before.time) / Math.max(0.000001, after.time - before.time)
+          volumeDb = before.value + (after.value - before.value) * ratio
+        } else if (before || after) volumeDb = (before || after).value
+      }
+      // HTMLMediaElement.volume is clamped to 1, so use Web Audio gain for
+      // positive dB values while keeping the element volume as the mute gate.
+      audio.volume = 1
+      const gainNode = audioGraph.current?.nodes.get(clip.id)?.gain
+      if (gainNode) {
+        gainNode.gain.setTargetAtTime(10 ** (volumeDb / 20), audioGraph.current.context.currentTime, 0.015)
+        if (playing && audioGraph.current.context.state === 'suspended') audioGraph.current.context.resume().catch(() => {})
+      } else {
+        audio.volume = Math.max(0, Math.min(1, 10 ** (volumeDb / 20)))
+      }
       if (Number.isFinite(audio.duration) && sourceTime >= audio.duration - 0.03) {
         audio.pause()
         continue

@@ -196,7 +196,7 @@ export default function EditingStudio() {
           const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up) }
           window.addEventListener('pointermove', move); window.addEventListener('pointerup', up, { once: true })
         }} />
-        <ClipPropertiesPanel clip={selected} clips={clips} onUpdate={updateClip} projectFrameRate={frameRate || 24} onFrameRateChange={(clipId, fps) => {
+        <ClipPropertiesPanel clip={selected} clips={clips} onUpdate={updateClip} playhead={playhead} projectFrameRate={frameRate || 24} onFrameRateChange={(clipId, fps) => {
           const isFirstVideo = clips.filter((clip) => clip.type === 'video').sort((a, b) => a.timelineStart - b.timelineStart)[0]?.id === clipId
           if (!frameRate && isFirstVideo) setProjectFrameRate(fps)
         }} />

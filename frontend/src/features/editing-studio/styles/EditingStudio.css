@@ -615,6 +615,8 @@
   color: #e2e8f0;
   font-variant-numeric: tabular-nums;
 }
+.edit-gain-editor { display: inline-flex; align-items: center; gap: 4px; }
+.edit-gain-editor input { width: 58px !important; margin: 0; padding: 3px 4px; color: #e2e8f0; background: #111a2a; border: 1px solid #4b5d7a; border-radius: 3px; font-size: 11px; }
 .edit-property-group input {
   width: 100%;
   accent-color: #60a5fa;
@@ -957,8 +959,10 @@
   height: 100%;
   object-fit: cover;
 }
+.timeline-audio-wave-viewport { position: absolute; z-index: 1; inset: 0; overflow: hidden; pointer-events: none; }
 .timeline-audio-wave {
   position: absolute;
+  left: 0;
   z-index: 1;
   top: 0;
   bottom: 0;
@@ -970,6 +974,7 @@
   opacity: .88;
   pointer-events: none;
   user-select: none;
+  max-width: none;
 }
 .timeline-clip.audio-clip {
   background: #155e4a;
