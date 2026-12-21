@@ -95,6 +95,28 @@ def _append_retimed_audio(filters: list, input_index: int, source_start: float, 
     return label
 
 
+def _append_clip_gain(filters: list, label: str, clip: dict, output_label: str):
+    """Apply the timeline's dB gain and keyframes to one decoded audio clip."""
+    base_db = max(-60.0, min(12.0, float(clip.get("volumeDb", 0) or 0)))
+    keyframes = sorted((item for item in clip.get("volumeKeyframes", []) if isinstance(item, dict)), key=lambda item: float(item.get("time", 0)))
+    expression = f"pow(10,{base_db:.6f}/20)"
+    if keyframes:
+        points = [(max(0.0, float(item.get("time", 0))), max(-60.0, min(12.0, float(item.get("value", base_db))))) for item in keyframes]
+        if points[0][0] > 0:
+            points.insert(0, (0.0, base_db))
+        expression = f"pow(10,{points[-1][1]:.6f}/20)"
+        for point_index in range(len(points) - 2, -1, -1):
+            t0, db0 = points[point_index]
+            t1, db1 = points[point_index + 1]
+            if t1 <= t0:
+                continue
+            interpolated_db = f"({db0:.6f}+({db1-db0:.6f})*(t-{t0:.9f})/{t1-t0:.9f})"
+            expression = f"if(lt(t,{t1:.9f}),pow(10,{interpolated_db}/20),{expression})"
+        first_time, first_db = points[0]
+        expression = f"if(lt(t,{first_time:.9f}),pow(10,{first_db:.6f}/20),{expression})" if first_time > 0 else expression
+    filters.append(f"[{label}]volume='{expression}':eval=frame[{output_label}]")
+
+
 def _editing_export_dir():
     path = user_cache_root() / "editPanel" / "exports"
     path.mkdir(parents=True, exist_ok=True)
@@ -182,19 +204,39 @@ def _run_editing_export(export_id: str, request_data: dict):
         return
     try:
         mode = request_data.get("mode")
-        preferred = request_data.get("video_clips") if mode == "video" else request_data.get("audio_clips")
-        raw_clips = preferred if preferred is not None else request_data.get("clips", [])
-        clips = sorted(raw_clips, key=lambda item: float(item.get("timelineStart", 0)))
+        all_clips = request_data.get("clips", [])
+        if mode == "video":
+            video_clips = [clip for clip in all_clips if clip.get("type") in {"video", "image"}]
+            audio_clips = [clip for clip in all_clips if clip.get("type") == "audio"]
+            linked_audio_video_ids = {
+                clip.get("linkedClipId") for clip in audio_clips if clip.get("linkedClipId")
+            }
+            tracks = request_data.get("tracks", [])
+            muted_track_ids = {track.get("id") for track in tracks if track.get("type") == "audio" and track.get("muted")}
+            audio_clips = [clip for clip in audio_clips if (clip.get("trackId") or "audio-1") not in muted_track_ids]
+            clips = sorted(video_clips + (audio_clips if request_data.get("audio", True) else []), key=lambda item: float(item.get("timelineStart", 0)))
+            # Timeline playback uses the synthesized/linked audio clip as the source
+            # for an unsplit video's sound. Avoid mixing that with the same source's
+            # embedded audio a second time during export.
+        else:
+            raw_clips = request_data.get("audio_clips") if mode == "audio" else all_clips
+            tracks = request_data.get("tracks", [])
+            muted_track_ids = {track.get("id") for track in tracks if track.get("type") == "audio" and track.get("muted")}
+            clips = sorted([clip for clip in raw_clips if clip.get("type") == "audio" and (clip.get("trackId") or "audio-1") not in muted_track_ids], key=lambda item: float(item.get("timelineStart", 0)))
         if not clips:
             raise ValueError("时间线上没有可导出的片段")
         fps = max(1, min(120, float(request_data.get("frame_rate") or 24)))
         inputs, filters, video_segments, audio_segments = [], [], [], []
-        cursor = 0.0
+        timeline_start = min(float(clip.get("timelineStart", 0)) for clip in clips)
+        timeline_end = max(float(clip.get("timelineStart", 0)) + max(0.04, float(clip.get("timelineDuration") or (float(clip.get("end", 0)) - float(clip.get("start", 0))))) for clip in clips)
+        timeline_duration = max(1 / fps, timeline_end - timeline_start)
+        cursor = timeline_start
+        video_track_order = {track.get("id"): index for index, track in enumerate([track for track in tracks if track.get("type") == "video"])}
         width, height = 1920, 1080
         resolution = request_data.get("resolution", "source")
         if resolution in {"1080p", "720p", "480p"}:
             height = int(resolution[:-1])
-            width = round(height * 16 / 9)
+            width = round((height * 16 / 9) / 2) * 2
         quality = request_data.get("quality", "high")
         crf = {"high": 18, "medium": 23, "low": 28}.get(quality, 18)
         video_mode = request_data.get("mode") == "video"
@@ -215,24 +257,8 @@ def _run_editing_export(export_id: str, request_data: dict):
         for index, clip in enumerate(clips):
             duration = max(0.04, float(clip.get("timelineDuration") or (float(clip.get("end", 0)) - float(clip.get("start", 0)))))
             speed = max(0.25, min(4.0, float(clip.get("speed") or 1)))
-            start = max(cursor, float(clip.get("timelineStart", cursor)))
-            gap_duration = start - cursor
-            # Frame-derived timeline positions can differ by a few floating-
-            # point ulps; that is not a real gap and FFmpeg rejects near-zero
-            # durations passed to anullsrc.
-            if gap_duration > _TIMELINE_FLOAT_EPSILON:
-                gap_index = sum(1 for token in inputs if token == "-i")
-                inputs.extend(["-f", "lavfi", "-t", f"{gap_duration:.9f}", "-i", f"color=c=black:s={width}x{height}:r={fps}"])
-                if video_mode:
-                    filters.append(f"[{gap_index}:v]setsar=1,fps={fps},format=yuv420p,setpts=PTS-STARTPTS[v{gap_index}]")
-                    video_segments.append(f"[v{gap_index}]")
-                if include_audio:
-                    filters.append(f"anullsrc=r=48000:cl=stereo:d={gap_duration:.9f},asetpts=PTS-STARTPTS[a{gap_index}]")
-                    audio_segments.append(f"[a{gap_index}]")
-                cursor = start
-            else:
-                # Snap tiny positive residue so adjacent clips stay adjacent.
-                start = cursor
+            start = float(clip.get("timelineStart", cursor))
+            offset = start - timeline_start
             asset_id = str(clip.get("assetId") or "")
             source = resolve_owned_cache_path(asset_id, request_data.get("_owner_id"), is_admin=request_data.get("_owner_role") == "admin")
             if not source.is_file():
@@ -243,9 +269,9 @@ def _run_editing_export(export_id: str, request_data: dict):
             else:
                 inputs.extend(["-i", str(source)])
             if video_mode and clip.get("type") == "image":
-                filters.append(f"[{input_index}:v]scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p,setpts=PTS-STARTPTS[v{index}]")
+                filters.append(f"[{input_index}:v]trim=duration={duration:.9f},scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p,setpts=PTS-STARTPTS+{offset:.9f}/TB[v{index}]")
                 video_segments.append(f"[v{index}]")
-            elif video_mode:
+            elif video_mode and clip.get("type") == "video":
                 source_start = float(clip.get("start", 0))
                 source_available = _source_available_duration(clip, source_start)
                 source_read_duration = min(duration * speed, source_available)
@@ -260,14 +286,16 @@ def _run_editing_export(export_id: str, request_data: dict):
                 color_filters = f",eq=brightness={brightness-1:.5f}:contrast={contrast:.5f}:saturation={saturation:.5f},hue=h={hue:.3f}"
                 if warmth:
                     color_filters += f",colorbalance=rs={warmth:.4f}:bs={-warmth:.4f}:rm={warmth*.5:.4f}:bm={-warmth*.5:.4f}"
-                filters.append(f"[{input_index}:v]trim=start={source_start}:duration={source_read_duration},setpts=(PTS-STARTPTS)/{speed:.6f}{color_filters},scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p,tpad=stop_mode=clone:stop_duration={duration:.9f},trim=duration={duration:.9f},setpts=PTS-STARTPTS[v{index}]")
+                filters.append(f"[{input_index}:v]trim=start={source_start}:duration={source_read_duration},setpts=(PTS-STARTPTS)/{speed:.6f}{color_filters},scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p,tpad=stop_mode=clone:stop_duration={duration:.9f},trim=duration={duration:.9f},setpts=PTS-STARTPTS+{offset:.9f}/TB[v{index}]")
                 video_segments.append(f"[v{index}]")
-            if mode == "audio" and clip.get("type") == "audio":
+            if clip.get("type") == "audio" and (mode == "audio" or (video_mode and include_audio)):
                 source_start = float(clip.get("start", 0))
                 source_available = _source_available_duration(clip, source_start)
                 audio_label = _append_retimed_audio(filters, input_index, source_start, duration, source_available, speed, f"a{index}")
-                audio_segments.append(f"[{audio_label}]")
-            elif include_audio and clip.get("type") == "video":
+                gained_label = f"ag{index}"
+                _append_clip_gain(filters, audio_label, clip, gained_label)
+                audio_segments.append((gained_label, start - timeline_start))
+            elif include_audio and clip.get("type") == "video" and clip.get("id") not in linked_audio_video_ids:
                 probe = shutil.which("ffprobe")
                 has_audio = False
                 if probe:
@@ -277,28 +305,49 @@ def _run_editing_export(export_id: str, request_data: dict):
                     source_start = float(clip.get("start", 0))
                     source_available = _source_available_duration(clip, source_start)
                     audio_label = _append_retimed_audio(filters, input_index, source_start, duration, source_available, speed, f"a{index}")
-                    audio_segments.append(f"[{audio_label}]")
-                else:
-                    filters.append(f"anullsrc=r=48000:cl=stereo:d={duration},asetpts=PTS-STARTPTS[a{index}]")
-                    audio_segments.append(f"[a{index}]")
-            elif include_audio:
-                filters.append(f"anullsrc=r=48000:cl=stereo:d={duration},asetpts=PTS-STARTPTS[a{index}]")
-                audio_segments.append(f"[a{index}]")
-            cursor = start + duration
+                    gained_label = f"ag{index}"
+                    _append_clip_gain(filters, audio_label, clip, gained_label)
+                    audio_segments.append((gained_label, start - timeline_start))
+            cursor = max(cursor, start + duration)
         ext = request_data.get("format", "mp4")
         export_dir = export_root / ("audio" if mode == "audio" else "video")
+        export_dir.mkdir(parents=True, exist_ok=True)
         output = export_dir / f"{export_id}.{ext}"
         if mode == "audio":
             if not audio_segments:
-                raise ValueError("时间线中的视频没有可用音轨，无法导出音频")
-            filters.append(f"{''.join(audio_segments)}concat=n={len(audio_segments)}:v=0:a=1[outa]")
+                raise ValueError("没有未静音的音频片段可导出")
+            delayed_labels = []
+            for index, (label, offset) in enumerate(audio_segments):
+                delayed = f"delayed{index}"
+                filters.append(f"[{label}]adelay={max(0, round(offset * 1000))}|{max(0, round(offset * 1000))},apad=whole_dur={timeline_duration:.9f},atrim=duration={timeline_duration:.9f}[{delayed}]")
+                delayed_labels.append(f"[{delayed}]")
+            filters.append(f"{''.join(delayed_labels)}amix=inputs={len(delayed_labels)}:duration=longest:normalize=0,atrim=duration={timeline_duration:.9f}[outa]")
             maps = ["-map", "[outa]"]
         else:
-            filters.append(f"{''.join(video_segments)}concat=n={len(video_segments)}:v=1:a=0[outv]")
+            base_index = sum(1 for token in inputs if token == "-i")
+            inputs.extend(["-f", "lavfi", "-t", f"{timeline_duration:.9f}", "-i", f"color=c=black:s={width}x{height}:r={fps}"])
+            filters.append(f"[{base_index}:v]format=yuv420p,setpts=PTS-STARTPTS[basev]")
+            current_label = "basev"
+            video_clips_for_layers = [clip for clip in clips if clip.get("type") in {"video", "image"}]
+            # The first video track is drawn above later tracks in the UI.
+            video_clips_for_layers.sort(key=lambda item: video_track_order.get(item.get("trackId"), 9999), reverse=True)
+            for layer_index, clip in enumerate(video_clips_for_layers):
+                clip_index = clips.index(clip)
+                next_label = f"composite{layer_index}"
+                offset = float(clip.get("timelineStart", timeline_start)) - timeline_start
+                end = offset + max(0.04, float(clip.get("timelineDuration") or (float(clip.get("end", 0)) - float(clip.get("start", 0)))))
+                filters.append(f"[{current_label}][v{clip_index}]overlay=eof_action=pass:shortest=0:enable='gte(t,{offset:.9f})*lt(t,{end:.9f})'[{next_label}]")
+                current_label = next_label
+            filters.append(f"[{current_label}]trim=duration={timeline_duration:.9f},setpts=PTS-STARTPTS[outv]")
             maps = ["-map", "[outv]"]
             if request_data.get("audio", True):
                 if audio_segments:
-                    filters.append(f"{''.join(audio_segments)}concat=n={len(audio_segments)}:v=0:a=1[outa]")
+                    delayed_labels = []
+                    for index, (label, offset) in enumerate(audio_segments):
+                        delayed = f"delayed{index}"
+                        filters.append(f"[{label}]adelay={max(0, round(offset * 1000))}|{max(0, round(offset * 1000))},apad=whole_dur={timeline_duration:.9f},atrim=duration={timeline_duration:.9f}[{delayed}]")
+                        delayed_labels.append(f"[{delayed}]")
+                    filters.append(f"{''.join(delayed_labels)}amix=inputs={len(delayed_labels)}:duration=longest:normalize=0,atrim=duration={timeline_duration:.9f}[outa]")
                     maps.extend(["-map", "[outa]"])
         command = [ffmpeg, "-y", *inputs, "-filter_complex", ";".join(filters), *maps]
         if mode == "audio":

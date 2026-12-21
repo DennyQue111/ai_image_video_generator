@@ -5,7 +5,7 @@ import axios from 'axios'
 const videoFormats = ['mp4', 'mov', 'webm']
 const audioFormats = ['mp3', 'wav', 'aac', 'm4a']
 
-export default function ExportDialog({ clips, frameRate, onClose }) {
+export default function ExportDialog({ clips, tracks = [], frameRate, onClose }) {
   const [mode, setMode] = useState('video')
   const [filename, setFilename] = useState('剪辑台导出')
   const [format, setFormat] = useState('mp4')
@@ -82,6 +82,7 @@ export default function ExportDialog({ clips, frameRate, onClose }) {
         clips: clips.filter((clip) => !clip.temporary),
         video_clips: clips.filter((clip) => clip.type === 'video' || clip.type === 'image'),
         audio_clips: clips.filter((clip) => clip.type === 'audio'),
+        tracks,
         mode, filename, format, resolution, quality,
         frame_rate: frameRate || 24,
         audio: mode === 'video' && includeAudio,

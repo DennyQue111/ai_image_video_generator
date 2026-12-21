@@ -245,7 +245,7 @@ export default function EditingStudio() {
         }}
         style={{ height: timelineHeight }}
       />
-      {exportOpen && <ExportDialog clips={clips} frameRate={frameRate || 24} onClose={() => setExportOpen(false)} />}
+      {exportOpen && <ExportDialog clips={clips} tracks={tracks} frameRate={frameRate || 24} onClose={() => setExportOpen(false)} />}
       {cleanupOpen && <div className="editing-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !cleanupBusy) setCleanupOpen(false) }}>
         <section className="editing-export-dialog editing-cleanup-dialog" role="dialog" aria-modal="true" aria-labelledby="cleanup-media-title">
           <header><strong id="cleanup-media-title">清理素材</strong></header>
