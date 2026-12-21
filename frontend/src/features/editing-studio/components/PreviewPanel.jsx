@@ -118,9 +118,15 @@ export default function PreviewPanel({ activeInfo, clips = [], tracks = [], vide
       if (!activeAudioIds.has(id) && !clips.some((clip) => clip.id === id && clip.type === 'audio')) audio.pause()
     }
   }, [clips, tracks, playhead, playing])
-  const renderClip = (clip, isTimeline = false) => clip ? clip.type === 'video' ? (
-    <video key={clip.id} ref={isTimeline ? videoRef : undefined} src={clip.src} muted playsInline controls={!isTimeline} onLoadedMetadata={isTimeline ? onLoadedMetadata : undefined} onTimeUpdate={isTimeline ? onVideoTime : undefined} onEnded={isTimeline ? onVideoEnded : undefined} style={{ filter: gradeFilter(clip.grade) }} />
-  ) : <img src={clip.src} alt="预览" style={{ filter: gradeFilter(clip.grade) }} /> : <div className="edit-preview-placeholder"><Clapperboard size={38} /><span>{isTimeline ? '从素材库添加镜头开始剪辑' : '选择一个片段预览'}</span></div>
+  const renderClip = (clip, isTimeline = false) => {
+    if (!clip) return <div className="edit-preview-placeholder"><Clapperboard size={38} /><span>{isTimeline ? '从素材库添加镜头开始剪辑' : '选择一个片段预览'}</span></div>
+    const motion = clip.motion || {}
+    const transform = `translate(${Number(motion.x) || 0}%, ${Number(motion.y) || 0}%) rotate(${Number(motion.rotation) || 0}deg) scale(${Math.max(0.1, Number(motion.scale) || 100) / 100})`
+    const style = { filter: gradeFilter(clip.grade), transform, transformOrigin: 'center center' }
+    return clip.type === 'video' ? (
+      <video key={clip.id} ref={isTimeline ? videoRef : undefined} src={clip.src} muted playsInline controls={!isTimeline} onLoadedMetadata={isTimeline ? onLoadedMetadata : undefined} onTimeUpdate={isTimeline ? onVideoTime : undefined} onEnded={isTimeline ? onVideoEnded : undefined} style={style} />
+    ) : <img src={clip.src} alt="预览" style={style} />
+  }
   return (
     <section className="editing-preview-column">
       <div className="edit-preview-heading"><span>预览</span><div className="edit-preview-actions"><span>{formatTimecode(playhead, timelineFrameRate)} / {formatTimecode(totalDuration, timelineFrameRate)}</span><button className={`edit-icon-button ${splitPreview ? 'active' : ''}`} title={splitPreview ? '关闭分屏预览' : '分屏预览'} aria-label="切换分屏预览" onClick={onToggleSplit}><Columns size={16} /></button></div></div>

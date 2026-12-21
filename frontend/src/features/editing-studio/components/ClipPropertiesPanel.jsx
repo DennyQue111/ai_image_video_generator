@@ -1,4 +1,4 @@
-import { Film, Image as ImageIcon, Palette, AudioLines, Plus, Trash2 } from 'lucide-react'
+import { Film, Image as ImageIcon, Palette, AudioLines, Plus, Trash2, Move } from 'lucide-react'
 import axios from 'axios'
 import { useEffect, useState } from 'react'
 import { getSourceFrameRate } from '../utils/frameRateCache'
@@ -39,10 +39,11 @@ export default function ClipPropertiesPanel({ clip, clips = [], onUpdate, onFram
     <aside className="editing-properties">
       <div className="edit-property-tabs" role="tablist" aria-label="片段属性页签">
         <button title="片段属性" aria-label="片段属性" role="tab" aria-selected={activeTab === 'clip'} className={activeTab === 'clip' ? 'active' : ''} onClick={() => setActiveTab('clip')}><Film size={14} /></button>
+        <button title="基础运动" aria-label="基础运动" role="tab" aria-selected={activeTab === 'motion'} className={activeTab === 'motion' ? 'active' : ''} onClick={() => setActiveTab('motion')}><Move size={14} /></button>
         <button title="调色" aria-label="调色" role="tab" aria-selected={activeTab === 'grade'} className={activeTab === 'grade' ? 'active' : ''} onClick={() => setActiveTab('grade')}><Palette size={14} /></button>
         <button title="音频" aria-label="音频" role="tab" aria-selected={activeTab === 'audio'} className={activeTab === 'audio' ? 'active' : ''} onClick={() => setActiveTab('audio')}><AudioLines size={14} /></button>
       </div>
-      {activeTab === 'audio' ? <AudioTab clip={clip} clips={clips} onUpdate={onUpdate} playhead={playhead} /> : !clip ? <p className="edit-empty">选择时间线中的片段查看属性或调整色彩。</p> : activeTab === 'clip' ? <div className="edit-property-content">
+      {activeTab === 'audio' ? <AudioTab clip={clip} clips={clips} onUpdate={onUpdate} playhead={playhead} /> : activeTab === 'motion' ? <MotionTab clip={clip} onUpdate={onUpdate} /> : !clip ? <p className="edit-empty">选择时间线中的片段查看属性或调整色彩。</p> : activeTab === 'clip' ? <div className="edit-property-content">
         <div className="edit-selected-name">{clip.type === 'video' ? <Film size={15} /> : <ImageIcon size={15} />}{clip.name}</div>
         <div className="edit-clip-detail"><span>素材类型</span><strong>{clip.type === 'video' ? '视频' : '图片'}</strong></div>
         <div className="edit-clip-detail"><span>片段时长</span><strong>{formatTimecode(getClipTimelineDuration(clip), projectFrameRate)}</strong></div>
@@ -56,6 +57,26 @@ export default function ClipPropertiesPanel({ clip, clips = [], onUpdate, onFram
       </div>}
     </aside>
   )
+}
+
+function MotionTab({ clip, onUpdate }) {
+  if (!clip || !['video', 'image'].includes(clip.type)) return <p className="edit-empty">选择视频或图片片段以调整画面运动。</p>
+  const motion = { x: 0, y: 0, rotation: 0, scale: 100, ...(clip.motion || {}) }
+  const fields = [
+    { key: 'x', label: '水平位置', min: -100, max: 100, step: 1, unit: '%' },
+    { key: 'y', label: '垂直位置', min: -100, max: 100, step: 1, unit: '%' },
+    { key: 'rotation', label: '旋转', min: -180, max: 180, step: 1, unit: '°' },
+    { key: 'scale', label: '缩放', min: 10, max: 300, step: 1, unit: '%' },
+  ]
+  const setValue = (key, value) => onUpdate(clip.id, { motion: { ...motion, [key]: Math.max(fields.find((field) => field.key === key).min, Math.min(fields.find((field) => field.key === key).max, value)) } })
+  return <div className="edit-property-content edit-motion-properties">
+    <div className="edit-grade-title"><Move size={14} />基础运动</div>
+    {fields.map((field) => <div className="edit-property-group" key={field.key}>
+      <label htmlFor={`motion-${field.key}`}>{field.label}<span className="edit-motion-value"><input id={`motion-${field.key}`} type="number" min={field.min} max={field.max} step={field.step} value={motion[field.key]} onChange={(event) => setValue(field.key, Number(event.target.value))} />{field.unit}</span></label>
+      <input aria-label={field.label} type="range" min={field.min} max={field.max} step={field.step} value={motion[field.key]} onChange={(event) => setValue(field.key, Number(event.target.value))} />
+    </div>)}
+    <button className="edit-motion-reset" onClick={() => onUpdate(clip.id, { motion: { x: 0, y: 0, rotation: 0, scale: 100 } })}>重置运动</button>
+  </div>
 }
 
 function AudioTab({ clip, clips, onUpdate, playhead }) {

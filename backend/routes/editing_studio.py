@@ -257,6 +257,10 @@ def _run_editing_export(export_id: str, request_data: dict):
         for index, clip in enumerate(clips):
             duration = max(0.04, float(clip.get("timelineDuration") or (float(clip.get("end", 0)) - float(clip.get("start", 0)))))
             speed = max(0.25, min(4.0, float(clip.get("speed") or 1)))
+            motion = clip.get("motion") or {}
+            motion_rotation = max(-180.0, min(180.0, float(motion.get("rotation", 0) or 0)))
+            motion_scale = max(10.0, min(300.0, float(motion.get("scale", 100) or 100))) / 100
+            motion_filters = f",scale={width * motion_scale:.4f}:{height * motion_scale:.4f}:flags=lanczos,rotate={motion_rotation * 3.141592653589793 / 180:.8f}:ow={width}:oh={height}:c=black@0,format=rgba"
             start = float(clip.get("timelineStart", cursor))
             offset = start - timeline_start
             asset_id = str(clip.get("assetId") or "")
@@ -269,7 +273,7 @@ def _run_editing_export(export_id: str, request_data: dict):
             else:
                 inputs.extend(["-i", str(source)])
             if video_mode and clip.get("type") == "image":
-                filters.append(f"[{input_index}:v]trim=duration={duration:.9f},scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p,setpts=PTS-STARTPTS+{offset:.9f}/TB[v{index}]")
+                filters.append(f"[{input_index}:v]trim=duration={duration:.9f},scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,format=rgba,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1,fps={fps}{motion_filters},setpts=PTS-STARTPTS+{offset:.9f}/TB[v{index}]")
                 video_segments.append(f"[v{index}]")
             elif video_mode and clip.get("type") == "video":
                 source_start = float(clip.get("start", 0))
@@ -286,7 +290,7 @@ def _run_editing_export(export_id: str, request_data: dict):
                 color_filters = f",eq=brightness={brightness-1:.5f}:contrast={contrast:.5f}:saturation={saturation:.5f},hue=h={hue:.3f}"
                 if warmth:
                     color_filters += f",colorbalance=rs={warmth:.4f}:bs={-warmth:.4f}:rm={warmth*.5:.4f}:bm={-warmth*.5:.4f}"
-                filters.append(f"[{input_index}:v]trim=start={source_start}:duration={source_read_duration},setpts=(PTS-STARTPTS)/{speed:.6f}{color_filters},scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p,tpad=stop_mode=clone:stop_duration={duration:.9f},trim=duration={duration:.9f},setpts=PTS-STARTPTS+{offset:.9f}/TB[v{index}]")
+                filters.append(f"[{input_index}:v]trim=start={source_start}:duration={source_read_duration},setpts=(PTS-STARTPTS)/{speed:.6f}{color_filters},scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,format=rgba,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1,fps={fps}{motion_filters},tpad=stop_mode=clone:stop_duration={duration:.9f},trim=duration={duration:.9f},setpts=PTS-STARTPTS+{offset:.9f}/TB[v{index}]")
                 video_segments.append(f"[v{index}]")
             if clip.get("type") == "audio" and (mode == "audio" or (video_mode and include_audio)):
                 source_start = float(clip.get("start", 0))
@@ -336,7 +340,10 @@ def _run_editing_export(export_id: str, request_data: dict):
                 next_label = f"composite{layer_index}"
                 offset = float(clip.get("timelineStart", timeline_start)) - timeline_start
                 end = offset + max(0.04, float(clip.get("timelineDuration") or (float(clip.get("end", 0)) - float(clip.get("start", 0)))))
-                filters.append(f"[{current_label}][v{clip_index}]overlay=eof_action=pass:shortest=0:enable='gte(t,{offset:.9f})*lt(t,{end:.9f})'[{next_label}]")
+                motion = clip.get("motion") or {}
+                motion_x_px = round(max(-100.0, min(100.0, float(motion.get("x", 0) or 0))) * width / 100)
+                motion_y_px = round(max(-100.0, min(100.0, float(motion.get("y", 0) or 0))) * height / 100)
+                filters.append(f"[{current_label}][v{clip_index}]overlay=x={motion_x_px}:y={motion_y_px}:eof_action=pass:shortest=0:enable='gte(t,{offset:.9f})*lt(t,{end:.9f})'[{next_label}]")
                 current_label = next_label
             filters.append(f"[{current_label}]trim=duration={timeline_duration:.9f},setpts=PTS-STARTPTS[outv]")
             maps = ["-map", "[outv]"]
