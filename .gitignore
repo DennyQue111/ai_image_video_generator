@@ -15,6 +15,9 @@ dist/
 
 caches/
 
+# Preserved build artifacts from the former native export location
+/backend/native_export/build/
+
 # IDE
 .trae/
 .vscode/

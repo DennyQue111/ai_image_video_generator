@@ -2,6 +2,7 @@
 import json
 import hashlib
 import logging
+import os
 import shutil
 import subprocess
 import threading
@@ -17,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from constants import PROJECT_FILE_PATH, resolve_cache_path
 from services.auth_store import REQUEST_USER, resolve_owned_cache_path, user_cache_root
+from services.native_export_manifest import build_native_export_manifest
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -50,7 +52,7 @@ def _source_available_duration(clip: dict, source_start: float) -> float:
     return max(0.0, source_duration - source_start)
 
 
-def _append_retimed_audio(filters: list, input_index: int, source_start: float, duration: float,
+def _append_retimed_audio(filters: list, input_index, source_start: float, duration: float,
                           source_available: float, speed: float, label: str) -> str:
     pieces = [(0.0, duration, 0.0, speed)]
     pieces = [(timeline_start, length, source_offset, rate)
@@ -72,13 +74,14 @@ def _append_retimed_audio(filters: list, input_index: int, source_start: float, 
     source_pieces = [piece for piece in prepared if piece["read_duration"] > _TIMELINE_FLOAT_EPSILON]
     if len(source_pieces) > 1:
         split_outputs = "".join(f"[{label}src{i}]" for i in range(len(source_pieces)))
-        filters.append(f"[{input_index}:a]asplit={len(source_pieces)}{split_outputs}")
+        source = f"[{input_index}]" if isinstance(input_index, str) else f"[{input_index}:a]"
+        filters.append(f"{source}asplit={len(source_pieces)}{split_outputs}")
     for index, piece in enumerate(prepared):
         piece_label = piece["label"]
         if piece["read_duration"] <= _TIMELINE_FLOAT_EPSILON:
             filters.append(f"anullsrc=r=48000:cl=stereo:d={piece['length']:.9f},asetpts=PTS-STARTPTS[{piece_label}]")
             continue
-        source_label = f"[{label}src{source_pieces.index(piece)}]" if len(source_pieces) > 1 else f"[{input_index}:a]"
+        source_label = f"[{label}src{source_pieces.index(piece)}]" if len(source_pieces) > 1 else (f"[{input_index}]" if isinstance(input_index, str) else f"[{input_index}:a]")
         source_time = source_start + piece["source_offset"]
         chain = (
             f"atrim=start={source_time:.9f}:duration={piece['read_duration']:.9f},"
@@ -102,8 +105,6 @@ def _append_clip_gain(filters: list, label: str, clip: dict, output_label: str):
     expression = f"pow(10,{base_db:.6f}/20)"
     if keyframes:
         points = [(max(0.0, float(item.get("time", 0))), max(-60.0, min(12.0, float(item.get("value", base_db))))) for item in keyframes]
-        if points[0][0] > 0:
-            points.insert(0, (0.0, base_db))
         expression = f"pow(10,{points[-1][1]:.6f}/20)"
         for point_index in range(len(points) - 2, -1, -1):
             t0, db0 = points[point_index]
@@ -117,16 +118,67 @@ def _append_clip_gain(filters: list, label: str, clip: dict, output_label: str):
     filters.append(f"[{label}]volume='{expression}':eval=frame[{output_label}]")
 
 
+def _segment_clip(clip: dict, segment_start: float, segment_end: float, frame_rate: float = 24) -> dict | None:
+    clip_start = float(clip.get("timelineStart", 0))
+    clip_duration = max(1 / frame_rate, float(clip.get("timelineDuration") or (float(clip.get("end", 0)) - float(clip.get("start", 0)))))
+    start = max(clip_start, segment_start)
+    end = min(clip_start + clip_duration, segment_end)
+    if end <= start + _TIMELINE_FLOAT_EPSILON:
+        return None
+    elapsed = start - clip_start
+    speed = max(0.25, min(4.0, float(clip.get("speed") or 1)))
+    result = dict(clip)
+    result["timelineStart"] = start - segment_start
+    result["timelineDuration"] = end - start
+    result["start"] = float(clip.get("start", 0)) + elapsed * speed
+    keyframes = clip.get("volumeKeyframes")
+    if keyframes:
+        points = sorted(keyframes, key=lambda item: float(item.get("time", 0)))
+        before = [point for point in points if float(point.get("time", 0)) <= elapsed]
+        after = [point for point in points if float(point.get("time", 0)) > elapsed]
+        if before and after:
+            a, b = before[-1], after[0]
+            ratio = (elapsed - float(a.get("time", 0))) / max(1e-9, float(b.get("time", 0)) - float(a.get("time", 0)))
+            result["volumeDb"] = float(a.get("value", 0)) + (float(b.get("value", 0)) - float(a.get("value", 0))) * ratio
+        elif before:
+            result["volumeDb"] = float(before[-1].get("value", 0))
+        shifted = [{**point, "time": float(point.get("time", 0)) - elapsed} for point in points if float(point.get("time", 0)) > elapsed]
+        # Preserve the interpolated gain at the cut. Without this point the
+        # first future keyframe is applied immediately after the segment split.
+        if before:
+            shifted.insert(0, {"time": 0.0, "value": result["volumeDb"]})
+        result["volumeKeyframes"] = shifted
+    return result
+
+
 def _editing_export_dir():
     path = user_cache_root() / "editPanel" / "exports"
     path.mkdir(parents=True, exist_ok=True)
     return path
 
 
+def _use_native_export() -> bool:
+    """Use native rendering when it is installed, with an explicit rollback."""
+    engine = os.environ.get("EDITING_EXPORT_ENGINE", "auto").strip().lower()
+    if engine == "ffmpeg":
+        return False
+    if engine == "native":
+        return True
+    if engine != "auto":
+        raise ValueError("EDITING_EXPORT_ENGINE 只能设置为 auto、native 或 ffmpeg")
+    binary_dir = Path(__file__).resolve().parents[2] / "native" / "build"
+    runtime_dir = Path(os.environ.get("MSYS2_UCRT64", r"C:\msys64\ucrt64")) / "bin"
+    return os.name == "nt" and runtime_dir.is_dir() and all(
+        (binary_dir / name).is_file() for name in ("timeline_video_probe.exe", "timeline_audio_probe.exe", "mux_probe.exe")
+    )
+
+
 class EditingExportRequest(BaseModel):
     clips: list = Field(default_factory=list)
     video_clips: list = Field(default_factory=list)
     audio_clips: list = Field(default_factory=list)
+    tracks: list = Field(default_factory=list)
+    audio: bool = True
     mode: str = "video"
     filename: str = "剪辑台导出"
     format: str = "mp4"
@@ -197,20 +249,45 @@ def _run_editing_export(export_id: str, request_data: dict):
     state = _EDITING_EXPORTS[export_id]
     export_root = Path(request_data["_export_root"])
     work_dir = export_root / export_id
-    work_dir.mkdir(parents=True, exist_ok=True)
     ffmpeg = shutil.which("ffmpeg")
-    if not ffmpeg:
-        state.update(status="error", error="未找到 FFmpeg，无法导出视频")
-        return
+    output = None
     try:
+        work_dir.mkdir(parents=True, exist_ok=True)
         mode = request_data.get("mode")
+        if _use_native_export() and not request_data.get("_skip_length_split"):
+            # Paths must be resolved under the requesting user's cache before they
+            # are passed to a native process.
+            from services.native_export_runner import NativeUnsupportedError, render as render_native
+            native_request = dict(request_data)
+            if mode == "audio":
+                native_request["clips"] = request_data.get("audio_clips") or request_data.get("clips", [])
+            manifest = build_native_export_manifest(native_request, lambda asset_id: resolve_owned_cache_path(
+                asset_id, request_data.get("_owner_id"), is_admin=request_data.get("_owner_role") == "admin"))
+            manifest_path = work_dir / "native-manifest.json"
+            manifest_path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+            extension = str(request_data.get("format", "mp4")).lower().lstrip(".")
+            allowed = {"mp3", "wav", "aac", "m4a"} if mode == "audio" else {"mp4", "mov", "webm"}
+            if extension not in allowed:
+                raise ValueError("不支持的导出格式")
+            export_dir = export_root / ("audio" if mode == "audio" else "video")
+            export_dir.mkdir(parents=True, exist_ok=True)
+            output = export_dir / f"{export_id}.{extension}"
+            state.update(status="processing", progress=5)
+            try:
+                render_native(manifest_path, output)
+            except NativeUnsupportedError as exc:
+                logger.info("Native export feature unsupported; using FFmpeg fallback: %s", exc)
+                output = None
+            else:
+                state.update(status="completed", progress=100, filename=output.name, path=str(output))
+                return
+        if not ffmpeg:
+            raise RuntimeError("未找到 FFmpeg，无法导出视频")
         all_clips = request_data.get("clips", [])
         if mode == "video":
             video_clips = [clip for clip in all_clips if clip.get("type") in {"video", "image"}]
             audio_clips = [clip for clip in all_clips if clip.get("type") == "audio"]
-            linked_audio_video_ids = {
-                clip.get("linkedClipId") for clip in audio_clips if clip.get("linkedClipId")
-            }
+            range_clips = video_clips + (audio_clips if request_data.get("audio", True) else [])
             tracks = request_data.get("tracks", [])
             muted_track_ids = {track.get("id") for track in tracks if track.get("type") == "audio" and track.get("muted")}
             audio_clips = [clip for clip in audio_clips if (clip.get("trackId") or "audio-1") not in muted_track_ids]
@@ -220,6 +297,7 @@ def _run_editing_export(export_id: str, request_data: dict):
             # embedded audio a second time during export.
         else:
             raw_clips = request_data.get("audio_clips") if mode == "audio" else all_clips
+            range_clips = [clip for clip in raw_clips if clip.get("type") == "audio"]
             tracks = request_data.get("tracks", [])
             muted_track_ids = {track.get("id") for track in tracks if track.get("type") == "audio" and track.get("muted")}
             clips = sorted([clip for clip in raw_clips if clip.get("type") == "audio" and (clip.get("trackId") or "audio-1") not in muted_track_ids], key=lambda item: float(item.get("timelineStart", 0)))
@@ -227,8 +305,12 @@ def _run_editing_export(export_id: str, request_data: dict):
             raise ValueError("时间线上没有可导出的片段")
         fps = max(1, min(120, float(request_data.get("frame_rate") or 24)))
         inputs, filters, video_segments, audio_segments = [], [], [], []
-        timeline_start = min(float(clip.get("timelineStart", 0)) for clip in clips)
-        timeline_end = max(float(clip.get("timelineStart", 0)) + max(0.04, float(clip.get("timelineDuration") or (float(clip.get("end", 0)) - float(clip.get("start", 0))))) for clip in clips)
+        timeline_start = min(float(clip.get("timelineStart", 0)) for clip in range_clips)
+        timeline_end = max(float(clip.get("timelineStart", 0)) + max(1 / fps, float(clip.get("timelineDuration") or (float(clip.get("end", 0)) - float(clip.get("start", 0))))) for clip in range_clips)
+        forced_duration = request_data.get("_forced_timeline_duration")
+        if forced_duration is not None:
+            timeline_start = 0.0
+            timeline_end = float(forced_duration)
         timeline_duration = max(1 / fps, timeline_end - timeline_start)
         cursor = timeline_start
         video_track_order = {track.get("id"): index for index, track in enumerate([track for track in tracks if track.get("type") == "video"])}
@@ -241,7 +323,10 @@ def _run_editing_export(export_id: str, request_data: dict):
         crf = {"high": 18, "medium": 23, "low": 28}.get(quality, 18)
         video_mode = request_data.get("mode") == "video"
         include_audio = video_mode and request_data.get("audio", True)
-        if resolution == "source" and mode == "video":
+        fixed_resolution = request_data.get("_fixed_resolution")
+        if fixed_resolution:
+            width, height = fixed_resolution
+        elif resolution == "source" and mode == "video":
             for clip in clips:
                 if clip.get("type") not in {"video", "image"}: continue
                 candidate = resolve_owned_cache_path(str(clip.get("assetId") or ""), request_data.get("_owner_id"), is_admin=request_data.get("_owner_role") == "admin")
@@ -254,8 +339,117 @@ def _run_editing_export(export_id: str, request_data: dict):
                     height = min(1080, max(2, int(streams[0].get("height", height))))
                     width -= width % 2; height -= height % 2
                     break
+        # The filter graph is passed through a file below. Only use the legacy
+        # segmented fallback when the input arguments themselves approach the
+        # Windows command line limit.
+        resolved_sources = []
+        estimated_inputs = []
+        seen_sources = set()
         for index, clip in enumerate(clips):
-            duration = max(0.04, float(clip.get("timelineDuration") or (float(clip.get("end", 0)) - float(clip.get("start", 0)))))
+            asset_id = str(clip.get("assetId") or "")
+            source = resolve_owned_cache_path(asset_id, request_data.get("_owner_id"), is_admin=request_data.get("_owner_role") == "admin")
+            if not source.is_file():
+                raise ValueError(f"找不到素材：{clip.get('name', asset_id)}")
+            key = (str(source), index if clip.get("type") == "image" else None)
+            resolved_sources.append((source, key))
+            if key not in seen_sources:
+                seen_sources.add(key)
+                if clip.get("type") == "image":
+                    estimated_inputs.extend(["-loop", "1", "-t", str(clip.get("timelineDuration") or 0.04)])
+                estimated_inputs.extend(["-i", str(source)])
+        estimated_input_size = len(subprocess.list2cmdline([ffmpeg, *estimated_inputs])) + 4096
+        if estimated_input_size > 26000 and not request_data.get("_skip_length_split"):
+            output_ext = request_data.get("format", "mp4")
+            export_dir = export_root / ("audio" if mode == "audio" else "video")
+            export_dir.mkdir(parents=True, exist_ok=True)
+            output = export_dir / f"{export_id}.{output_ext}"
+            segment_ext = "wav" if mode == "audio" else "mkv"
+            segment_dir = work_dir / ("audio" if mode == "audio" else "video")
+            segment_dir.mkdir(parents=True, exist_ok=True)
+            concat_file = work_dir / "segments.ffconcat"
+            entries = []
+            # Segment boundaries must fall on output frames, including for
+            # fractional rates such as 30000/1001.
+            chunk_frames = max(1, round(4.0 * fps))
+            chunk_start = timeline_start
+            segment_index = 0
+            while chunk_start < timeline_end - _TIMELINE_FLOAT_EPSILON:
+                chunk_end = min(timeline_end, timeline_start + (segment_index + 1) * chunk_frames / fps)
+                segment_clips = [piece for clip in clips if (piece := _segment_clip(clip, chunk_start, chunk_end, fps)) is not None]
+                segment_id = f"{export_id}_part{segment_index:04d}"
+                segment_path = segment_dir / f"{segment_id}.{segment_ext}"
+                if segment_clips:
+                    segment_request = dict(request_data)
+                    segment_request.update({"_export_root": str(work_dir), "_skip_length_split": True,
+                        "_forced_timeline_duration": chunk_end - chunk_start, "_fixed_resolution": (width, height), "_lossless_segment": True, "clips": segment_clips,
+                        "audio_clips": [item for item in segment_clips if item.get("type") == "audio"], "format": segment_ext})
+                    _EDITING_EXPORTS[segment_id] = {"status": "queued", "progress": 0}
+                    try:
+                        _run_editing_export(segment_id, segment_request)
+                        if _EDITING_EXPORTS[segment_id].get("status") != "completed":
+                            raise RuntimeError(_EDITING_EXPORTS[segment_id].get("error") or "分段导出失败")
+                    finally:
+                        _EDITING_EXPORTS.pop(segment_id, None)
+                elif mode == "audio":
+                    blank = [ffmpeg, "-y", "-f", "lavfi", "-t", f"{chunk_end-chunk_start:.9f}", "-i", "anullsrc=r=48000:cl=stereo", "-c:a", "pcm_s16le", str(segment_path)]
+                    result = subprocess.run(blank, capture_output=True, text=True)
+                    if result.returncode: raise RuntimeError(result.stderr[-1800:] or "静音段生成失败")
+                else:
+                    blank = [ffmpeg, "-y", "-f", "lavfi", "-t", f"{chunk_end-chunk_start:.9f}", "-i", f"color=c=black:s={width}x{height}:r={fps}"]
+                    if include_audio: blank.extend(["-f", "lavfi", "-t", f"{chunk_end-chunk_start:.9f}", "-i", "anullsrc=r=48000:cl=stereo"])
+                    blank.extend(["-c:v", "ffv1", "-pix_fmt", "yuv420p", "-r", str(fps)])
+                    if include_audio: blank.extend(["-c:a", "pcm_s16le"])
+                    blank.append(str(segment_path))
+                    result = subprocess.run(blank, capture_output=True, text=True)
+                    if result.returncode: raise RuntimeError(result.stderr[-1800:] or "黑帧段生成失败")
+                escaped_path = segment_path.as_posix().replace("'", "'\\''")
+                entries.append(f"file '{escaped_path}'")
+                segment_index += 1
+                chunk_start = chunk_end
+            concat_file.write_text("\n".join(entries) + "\n", encoding="utf-8")
+            merge = [ffmpeg, "-y", "-f", "concat", "-safe", "0", "-i", str(concat_file)]
+            if mode == "audio":
+                audio_codecs = {"mp3": ["-c:a", "libmp3lame", "-q:a", "2"], "wav": ["-c:a", "pcm_s16le"], "aac": ["-c:a", "aac", "-b:a", "192k"], "m4a": ["-c:a", "aac", "-b:a", "192k"]}
+                merge.extend(audio_codecs.get(output_ext, audio_codecs["mp3"]))
+            else:
+                if output_ext in {"mp4", "mov"}:
+                    merge.extend(["-c:v", "libx264", "-crf", str(crf), "-preset", "medium", "-r", str(fps)])
+                    if include_audio: merge.extend(["-c:a", "aac", "-b:a", "192k"])
+                    if output_ext == "mov": merge.extend(["-movflags", "+faststart"])
+                else:
+                    merge.extend(["-c:v", "libvpx-vp9", "-crf", str(crf), "-b:v", "0"])
+                    if include_audio: merge.extend(["-c:a", "libopus"])
+            merge.append(str(output))
+            merged = subprocess.run(merge, capture_output=True, text=True)
+            if merged.returncode: raise RuntimeError(merged.stderr[-1800:] or "分段合并失败")
+            state.update(status="completed", progress=100, filename=output.name, path=str(output))
+            return
+        # Open each media file once; a video and its linked audio can share an
+        # input. Split a stream explicitly when several clips use it.
+        sources = {}
+        stream_uses = {}
+        for index, clip in enumerate(clips):
+            source, key = resolved_sources[index]
+            if key not in sources:
+                input_index = len(sources)
+                sources[key] = input_index
+                if clip.get("type") == "image":
+                    duration = max(1 / fps, float(clip.get("timelineDuration") or (float(clip.get("end", 0)) - float(clip.get("start", 0)))))
+                    inputs.extend(["-loop", "1", "-t", str(duration), "-i", str(source)])
+                else:
+                    inputs.extend(["-i", str(source)])
+            stream = "a" if clip.get("type") == "audio" else "v"
+            stream_uses.setdefault((sources[key], stream), []).append(index)
+        stream_labels = {}
+        for (input_index, stream), indices in stream_uses.items():
+            if len(indices) > 1:
+                labels = [f"source{stream}{index}" for index in indices]
+                filters.append(f"[{input_index}:{stream}]{'asplit' if stream == 'a' else 'split'}={len(indices)}{''.join(f'[{label}]' for label in labels)}")
+                stream_labels.update(zip(indices, labels))
+            else:
+                stream_labels[indices[0]] = f"{input_index}:{stream}"
+        for index, clip in enumerate(clips):
+            duration = max(1 / fps, float(clip.get("timelineDuration") or (float(clip.get("end", 0)) - float(clip.get("start", 0)))))
             speed = max(0.25, min(4.0, float(clip.get("speed") or 1)))
             motion = clip.get("motion") or {}
             motion_rotation = max(-180.0, min(180.0, float(motion.get("rotation", 0) or 0)))
@@ -264,16 +458,18 @@ def _run_editing_export(export_id: str, request_data: dict):
             start = float(clip.get("timelineStart", cursor))
             offset = start - timeline_start
             asset_id = str(clip.get("assetId") or "")
-            source = resolve_owned_cache_path(asset_id, request_data.get("_owner_id"), is_admin=request_data.get("_owner_role") == "admin")
-            if not source.is_file():
-                raise ValueError(f"找不到素材：{clip.get('name', asset_id)}")
-            input_index = sum(1 for token in inputs if token == "-i")
-            if clip.get("type") == "image":
-                inputs.extend(["-loop", "1", "-t", str(duration), "-i", str(source)])
-            else:
-                inputs.extend(["-i", str(source)])
+            input_label = stream_labels[index]
+            grade = clip.get("grade") or {}
+            brightness = max(0, min(2, float(grade.get("brightness", 100)) / 100))
+            contrast = max(0, min(2, float(grade.get("contrast", 100)) / 100))
+            saturation = max(0, min(2, float(grade.get("saturation", 100)) / 100))
+            warmth = max(-.2, min(.2, float(grade.get("warmth", 0)) / 100))
+            hue = max(-30, min(30, float(grade.get("hue", 0))))
+            color_filters = f",lutrgb=r='val*{brightness:.5f}':g='val*{brightness:.5f}':b='val*{brightness:.5f}',eq=contrast={contrast:.5f}:saturation={saturation:.5f},hue=h={hue:.3f}"
+            if warmth:
+                color_filters += f",colorchannelmixer=rr={1+warmth:.4f}:bb={1-warmth:.4f}"
             if video_mode and clip.get("type") == "image":
-                filters.append(f"[{input_index}:v]trim=duration={duration:.9f},scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,format=rgba,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1,fps={fps}{motion_filters},setpts=PTS-STARTPTS+{offset:.9f}/TB[v{index}]")
+                filters.append(f"[{input_label}]trim=duration={duration:.9f}{color_filters},scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,format=rgba,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1,fps={fps}{motion_filters},setpts=PTS-STARTPTS+{offset:.9f}/TB[v{index}]")
                 video_segments.append(f"[v{index}]")
             elif video_mode and clip.get("type") == "video":
                 source_start = float(clip.get("start", 0))
@@ -281,37 +477,15 @@ def _run_editing_export(export_id: str, request_data: dict):
                 source_read_duration = min(duration * speed, source_available)
                 if source_read_duration <= 0:
                     raise ValueError(f"片段没有可播放的源视频内容：{clip.get('name', asset_id)}")
-                grade = clip.get("grade") or {}
-                brightness = max(.5, min(1.5, float(grade.get("brightness", 100)) / 100))
-                contrast = max(0, min(2, float(grade.get("contrast", 100)) / 100))
-                saturation = max(0, min(2, float(grade.get("saturation", 100)) / 100))
-                warmth = max(-.2, min(.2, float(grade.get("warmth", 0)) / 100))
-                hue = max(-30, min(30, float(grade.get("hue", 0))))
-                color_filters = f",eq=brightness={brightness-1:.5f}:contrast={contrast:.5f}:saturation={saturation:.5f},hue=h={hue:.3f}"
-                if warmth:
-                    color_filters += f",colorbalance=rs={warmth:.4f}:bs={-warmth:.4f}:rm={warmth*.5:.4f}:bm={-warmth*.5:.4f}"
-                filters.append(f"[{input_index}:v]trim=start={source_start}:duration={source_read_duration},setpts=(PTS-STARTPTS)/{speed:.6f}{color_filters},scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,format=rgba,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1,fps={fps}{motion_filters},tpad=stop_mode=clone:stop_duration={duration:.9f},trim=duration={duration:.9f},setpts=PTS-STARTPTS+{offset:.9f}/TB[v{index}]")
+                filters.append(f"[{input_label}]trim=start={source_start}:duration={source_read_duration},setpts=(PTS-STARTPTS)/{speed:.6f}{color_filters},scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,format=rgba,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1,fps={fps}{motion_filters},tpad=stop_mode=clone:stop_duration={duration:.9f},trim=duration={duration:.9f},setpts=PTS-STARTPTS+{offset:.9f}/TB[v{index}]")
                 video_segments.append(f"[v{index}]")
             if clip.get("type") == "audio" and (mode == "audio" or (video_mode and include_audio)):
                 source_start = float(clip.get("start", 0))
                 source_available = _source_available_duration(clip, source_start)
-                audio_label = _append_retimed_audio(filters, input_index, source_start, duration, source_available, speed, f"a{index}")
+                audio_label = _append_retimed_audio(filters, input_label, source_start, duration, source_available, speed, f"a{index}")
                 gained_label = f"ag{index}"
                 _append_clip_gain(filters, audio_label, clip, gained_label)
                 audio_segments.append((gained_label, start - timeline_start))
-            elif include_audio and clip.get("type") == "video" and clip.get("id") not in linked_audio_video_ids:
-                probe = shutil.which("ffprobe")
-                has_audio = False
-                if probe:
-                    probe_result = subprocess.run([probe, "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=index", "-of", "csv=p=0", str(source)], capture_output=True, text=True, timeout=15)
-                    has_audio = probe_result.returncode == 0 and bool(probe_result.stdout.strip())
-                if has_audio:
-                    source_start = float(clip.get("start", 0))
-                    source_available = _source_available_duration(clip, source_start)
-                    audio_label = _append_retimed_audio(filters, input_index, source_start, duration, source_available, speed, f"a{index}")
-                    gained_label = f"ag{index}"
-                    _append_clip_gain(filters, audio_label, clip, gained_label)
-                    audio_segments.append((gained_label, start - timeline_start))
             cursor = max(cursor, start + duration)
         ext = request_data.get("format", "mp4")
         export_dir = export_root / ("audio" if mode == "audio" else "video")
@@ -323,7 +497,7 @@ def _run_editing_export(export_id: str, request_data: dict):
             delayed_labels = []
             for index, (label, offset) in enumerate(audio_segments):
                 delayed = f"delayed{index}"
-                filters.append(f"[{label}]adelay={max(0, round(offset * 1000))}|{max(0, round(offset * 1000))},apad=whole_dur={timeline_duration:.9f},atrim=duration={timeline_duration:.9f}[{delayed}]")
+                filters.append(f"[{label}]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,adelay={max(0, round(offset * 1000))}|{max(0, round(offset * 1000))},apad=whole_dur={timeline_duration:.9f},atrim=duration={timeline_duration:.9f}[{delayed}]")
                 delayed_labels.append(f"[{delayed}]")
             filters.append(f"{''.join(delayed_labels)}amix=inputs={len(delayed_labels)}:duration=longest:normalize=0,atrim=duration={timeline_duration:.9f}[outa]")
             maps = ["-map", "[outa]"]
@@ -339,11 +513,17 @@ def _run_editing_export(export_id: str, request_data: dict):
                 clip_index = clips.index(clip)
                 next_label = f"composite{layer_index}"
                 offset = float(clip.get("timelineStart", timeline_start)) - timeline_start
-                end = offset + max(0.04, float(clip.get("timelineDuration") or (float(clip.get("end", 0)) - float(clip.get("start", 0)))))
+                end = offset + max(1 / fps, float(clip.get("timelineDuration") or (float(clip.get("end", 0)) - float(clip.get("start", 0)))))
                 motion = clip.get("motion") or {}
                 motion_x_px = round(max(-100.0, min(100.0, float(motion.get("x", 0) or 0))) * width / 100)
                 motion_y_px = round(max(-100.0, min(100.0, float(motion.get("y", 0) or 0))) * height / 100)
-                filters.append(f"[{current_label}][v{clip_index}]overlay=x={motion_x_px}:y={motion_y_px}:eof_action=pass:shortest=0:enable='gte(t,{offset:.9f})*lt(t,{end:.9f})'[{next_label}]")
+                # Preview displays only the top active clip on a black stage.
+                # Clear the lower layer while that clip is active, including
+                # the areas uncovered by position, rotation, or scale changes.
+                layer_base = f"layerbase{layer_index}"
+                enabled = f"gte(t,{offset:.9f})*lt(t,{end:.9f})"
+                filters.append(f"[{current_label}]drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill:enable='{enabled}'[{layer_base}]")
+                filters.append(f"[{layer_base}][v{clip_index}]overlay=x={motion_x_px}:y={motion_y_px}:eof_action=pass:shortest=0:enable='{enabled}'[{next_label}]")
                 current_label = next_label
             filters.append(f"[{current_label}]trim=duration={timeline_duration:.9f},setpts=PTS-STARTPTS[outv]")
             maps = ["-map", "[outv]"]
@@ -352,18 +532,29 @@ def _run_editing_export(export_id: str, request_data: dict):
                     delayed_labels = []
                     for index, (label, offset) in enumerate(audio_segments):
                         delayed = f"delayed{index}"
-                        filters.append(f"[{label}]adelay={max(0, round(offset * 1000))}|{max(0, round(offset * 1000))},apad=whole_dur={timeline_duration:.9f},atrim=duration={timeline_duration:.9f}[{delayed}]")
+                        filters.append(f"[{label}]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,adelay={max(0, round(offset * 1000))}|{max(0, round(offset * 1000))},apad=whole_dur={timeline_duration:.9f},atrim=duration={timeline_duration:.9f}[{delayed}]")
                         delayed_labels.append(f"[{delayed}]")
                     filters.append(f"{''.join(delayed_labels)}amix=inputs={len(delayed_labels)}:duration=longest:normalize=0,atrim=duration={timeline_duration:.9f}[outa]")
                     maps.extend(["-map", "[outa]"])
-        command = [ffmpeg, "-y", *inputs, "-filter_complex", ";".join(filters), *maps]
+                elif request_data.get("_forced_timeline_duration") is not None:
+                    # All segments in a concatenated video must have matching
+                    # streams. Keep silence where no audio clip is active so a
+                    # later segment's audio is not discarded by the demuxer.
+                    filters.append(f"anullsrc=r=48000:cl=stereo:d={timeline_duration:.9f}[outa]")
+                    maps.extend(["-map", "[outa]"])
+        filter_script = work_dir / "filters.txt"
+        filter_script.write_text(";".join(filters), encoding="utf-8")
+        command = [ffmpeg, "-y", *inputs, "-/filter_complex", str(filter_script), *maps]
         if mode == "audio":
             codecs = {"mp3": ["-c:a", "libmp3lame", "-q:a", "2"], "wav": ["-c:a", "pcm_s16le"], "aac": ["-c:a", "aac", "-b:a", "192k"], "m4a": ["-c:a", "aac", "-b:a", "192k"]}
             command.extend(codecs.get(ext, codecs["mp3"]))
         else:
-            command.extend(["-c:v", "libx264", "-crf", str(crf), "-preset", "medium", "-r", str(fps)])
-            if request_data.get("audio", True):
-                command.extend(["-c:a", "aac", "-b:a", "192k"])
+            if request_data.get("_lossless_segment"):
+                command.extend(["-c:v", "ffv1", "-pix_fmt", "yuv420p", "-r", str(fps)])
+                if request_data.get("audio", True): command.extend(["-c:a", "pcm_s16le"])
+            else:
+                command.extend(["-c:v", "libx264", "-crf", str(crf), "-preset", "medium", "-r", str(fps)])
+                if request_data.get("audio", True): command.extend(["-c:a", "aac", "-b:a", "192k"])
             if ext == "webm": command.extend(["-c:v", "libvpx-vp9", "-crf", str(crf), "-b:v", "0", "-c:a", "libopus"])
             if ext == "mov": command.extend(["-movflags", "+faststart"])
         command.append(str(output))
@@ -376,6 +567,11 @@ def _run_editing_export(export_id: str, request_data: dict):
     except Exception as exc:
         logger.exception("Editing export failed")
         state.update(status="error", error=str(exc))
+        if output is not None:
+            try:
+                output.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("Failed to remove incomplete export: %s", output, exc_info=True)
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
 

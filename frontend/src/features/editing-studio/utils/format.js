@@ -16,4 +16,4 @@ export const formatTimecode = (value, fps = 24) => {
 }
 
 export const gradeFilter = (grade = {}) =>
-  `brightness(${grade.brightness ?? 100}%) contrast(${grade.contrast ?? 100}%) saturate(${grade.saturation ?? 100}%) sepia(${grade.warmth ?? 0}%) hue-rotate(${grade.hue ?? 0}deg)`
+  `brightness(${grade.brightness ?? 100}%) contrast(${grade.contrast ?? 100}%) saturate(${grade.saturation ?? 100}%) hue-rotate(${grade.hue ?? 0}deg)`
