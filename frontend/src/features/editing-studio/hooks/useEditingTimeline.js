@@ -62,6 +62,12 @@ export function useEditingTimeline() {
   const [playhead, setPlayhead] = useState(0)
   const [playing, setPlaying] = useState(false)
   const [tracks, setTracks] = useState(readSavedTracks)
+  const isLocked = (clip) => Boolean(clip && tracks.find((track) => track.id === (clip.trackId || (clip.type === 'audio' ? 'audio-1' : 'video-1')))?.locked)
+  const linkedLocked = (clip) => {
+    if (!clip) return false
+    const id = clip.type === 'audio' ? clip.linkedClipId : clip.id
+    return Boolean(id && clips.some((item) => (item.id === id || item.linkedClipId === id) && isLocked(item)))
+  }
   const [frameRate, setFrameRate] = useState(() => {
     const saved = Number(localStorage.getItem(FPS_KEY))
     return saved > 0 ? saved : null
@@ -167,10 +173,14 @@ export function useEditingTimeline() {
 
   const insertClipsAtPlayhead = (newVideoClips, newStandaloneAudioClips = []) => {
     if (!newVideoClips.length && !newStandaloneAudioClips.length) return
-    rememberUndo()
     const insertAt = Math.max(0, playhead)
-    const videoTrackId = tracks.find((track) => track.type === 'video')?.id || 'video-1'
-    const audioTrackId = tracks.find((track) => track.type === 'audio')?.id || 'audio-1'
+    const videoTrackId = tracks.find((track) => track.type === 'video' && !track.locked)?.id
+    const audioTrackId = tracks.find((track) => track.type === 'audio' && !track.locked)?.id
+    if ((newVideoClips.length && !videoTrackId) || ((newVideoClips.some((clip) => clip.type === 'video') || newStandaloneAudioClips.length) && !audioTrackId)) {
+      alert('请先解锁对应的视频或音频轨道，再添加素材。')
+      return
+    }
+    rememberUndo()
     let cursor = insertAt
     const inserted = []
     for (const source of newVideoClips) {
@@ -188,6 +198,7 @@ export function useEditingTimeline() {
     setClips((items) => {
       const result = []
       for (const clip of items) {
+        if (isLocked(clip)) { result.push(clip); continue }
         const duration = getClipTimelineDuration(clip)
         const end = clip.timelineStart + duration
         if (clip.timelineStart < insertAt && end > insertAt) {
@@ -251,19 +262,21 @@ export function useEditingTimeline() {
   }
 
   const updateClip = (id, patch, recordUndo = true) => {
+    if (isLocked(clips.find((clip) => clip.id === id))) return
     if (recordUndo) rememberUndo()
     setClips((items) => {
       const target = items.find((clip) => clip.id === id)
       const linkedId = target?.type === 'audio' ? target.linkedClipId : target?.id
       return items.map((clip) => {
         if (clip.id === id) return { ...clip, ...patch }
-        if (linkedId && clip.linkedClipId === linkedId && ('start' in patch || 'end' in patch || 'timelineStart' in patch || 'timelineDuration' in patch || 'sourceDuration' in patch || 'speed' in patch)) return { ...clip, ...Object.fromEntries(['start', 'end', 'timelineStart', 'timelineDuration', 'sourceDuration', 'speed'].filter((key) => key in patch).map((key) => [key, patch[key]])) }
+        if (linkedId && !isLocked(clip) && clip.linkedClipId === linkedId && ('start' in patch || 'end' in patch || 'timelineStart' in patch || 'timelineDuration' in patch || 'sourceDuration' in patch || 'speed' in patch)) return { ...clip, ...Object.fromEntries(['start', 'end', 'timelineStart', 'timelineDuration', 'sourceDuration', 'speed'].filter((key) => key in patch).map((key) => [key, patch[key]])) }
         return clip
       })
     })
   }
 
   const setClipSpeed = (id, requestedSpeed) => {
+    if (linkedLocked(clips.find((clip) => clip.id === id))) return
     const clip = clips.find((item) => item.id === id)
     if (!clip) return
     const speed = Math.round(Math.max(0.25, Math.min(4, Number(requestedSpeed) || 1)) * 100) / 100
@@ -281,6 +294,7 @@ export function useEditingTimeline() {
   }
 
   const resizeClipWithSpeed = (id, edge, delta) => {
+    if (linkedLocked(clips.find((clip) => clip.id === id))) return
     const clip = clips.find((item) => item.id === id)
     if (!clip) return
     const linkedId = clip.type === 'audio' ? clip.linkedClipId : clip.id
@@ -311,12 +325,13 @@ export function useEditingTimeline() {
     })
   }
   const selectClips = (ids) => {
-    const next = [...new Set(ids)]
+    const next = [...new Set(ids)].filter((id) => !isLocked(clips.find((clip) => clip.id === id)))
     setSelectedIds(next)
     setSelectedId(next.at(-1) || null)
   }
 
   const separateAudio = (id) => {
+    if (isLocked(clips.find((clip) => clip.id === id))) return
     const selectedClip = clips.find((clip) => clip.id === id)
     if (!selectedClip) return
     const video = selectedClip.type === 'audio'
@@ -324,7 +339,7 @@ export function useEditingTimeline() {
       : selectedClip
     if (!video || video.type !== 'video') return
     const audio = clips.find((clip) => clip.linkedClipId === video.id)
-    if (!audio) return
+    if (!audio || isLocked(video) || isLocked(audio)) return
     rememberUndo()
     setClips((items) => items.map((clip) => {
       if (clip.id === video.id) return { ...clip, audioSeparated: true }
@@ -337,6 +352,7 @@ export function useEditingTimeline() {
   }
 
   const trimClip = (id, edge, requestedDelta) => {
+    if (linkedLocked(clips.find((clip) => clip.id === id))) return
     const clip = clips.find((item) => item.id === id)
     if (!clip) return
     const frame = 1 / (frameRate || 24)
@@ -366,6 +382,7 @@ export function useEditingTimeline() {
   }
 
   const removeSelected = () => {
+    if (linkedLocked(selected)) return
     if (!selected) return
     rememberUndo()
     const index = clips.findIndex((clip) => clip.id === selected.id)
@@ -380,17 +397,19 @@ export function useEditingTimeline() {
   }
 
   const splitSelected = () => {
+    if (linkedLocked(selected)) return
+    const frame = 1 / (frameRate || 24)
+    const splitTime = Math.round(playhead / frame) * frame
     if (selected?.type === 'audio' && !selected.linkedClipId) {
-      const offset = playhead - selected.timelineStart
+      const offset = splitTime - selected.timelineStart
       const cutAt = getClipSourceTime(selected, offset)
-      const frame = 1 / (frameRate || 24)
-      if (cutAt <= selected.start + frame / 2 || cutAt >= selected.end - frame / 2) return
+      if (offset < frame / 2 || offset > getClipTimelineDuration(selected) - frame / 2) return
       rememberUndo()
       const suffix = Date.now()
-      const splitOffset = playhead - selected.timelineStart
+      const splitOffset = offset
       const duration = getClipTimelineDuration(selected)
       const left = { ...selected, id: `${selected.id}-a-${suffix}`, end: cutAt, timelineDuration: splitOffset, name: `${selected.name} · A` }
-      const right = { ...selected, id: `${selected.id}-b-${suffix}`, start: cutAt, timelineStart: playhead, timelineDuration: duration - splitOffset, name: `${selected.name} · B` }
+      const right = { ...selected, id: `${selected.id}-b-${suffix}`, start: cutAt, timelineStart: splitTime, timelineDuration: duration - splitOffset, name: `${selected.name} · B` }
       setClips((items) => [...items.filter((clip) => clip.id !== selected.id), left, right])
       setSelectedId(right.id)
       setSelectedIds([right.id])
@@ -400,18 +419,18 @@ export function useEditingTimeline() {
     if (!videoSelected || videoSelected.type !== 'video') return
     const source = videoSelected
     const index = clips.findIndex((clip) => clip.id === source.id)
-    const offset = playhead - source.timelineStart
+    const offset = splitTime - source.timelineStart
     const cutAt = getClipSourceTime(source, offset)
-    if (cutAt <= source.start + 0.15 || cutAt >= source.end - 0.15) return
+    if (offset < frame / 2 || offset > getClipTimelineDuration(source) - frame / 2) return
     rememberUndo()
     const audio = clips.find((clip) => clip.linkedClipId === source.id)
     const leftId = `${source.id}-a-${Date.now()}`, rightId = `${source.id}-b-${Date.now()}`
-    const splitOffset = playhead - source.timelineStart
+    const splitOffset = offset
     const duration = getClipTimelineDuration(source)
     const left = { ...source, id: leftId, end: cutAt, timelineDuration: splitOffset, name: `${source.name} · A` }
-    const right = { ...source, id: rightId, start: cutAt, timelineStart: playhead, timelineDuration: duration - splitOffset, name: `${source.name} · B` }
+    const right = { ...source, id: rightId, start: cutAt, timelineStart: splitTime, timelineDuration: duration - splitOffset, name: `${source.name} · B` }
     const leftAudio = audio ? { ...audio, id: `${leftId}-audio`, linkedClipId: leftId, end: cutAt, timelineDuration: splitOffset, name: `${audio.name} · A` } : null
-    const rightAudio = audio ? { ...audio, id: `${rightId}-audio`, linkedClipId: rightId, start: cutAt, timelineStart: playhead, timelineDuration: duration - splitOffset, name: `${audio.name} · B` } : null
+    const rightAudio = audio ? { ...audio, id: `${rightId}-audio`, linkedClipId: rightId, start: cutAt, timelineStart: splitTime, timelineDuration: duration - splitOffset, name: `${audio.name} · B` } : null
     const related = [left, ...(leftAudio ? [leftAudio] : []), right, ...(rightAudio ? [rightAudio] : [])]
     setClips((items) => [...items.filter((clip) => clip.id !== source.id && clip.linkedClipId !== source.id), ...related])
     setSelectedId(right.id)
@@ -422,34 +441,41 @@ export function useEditingTimeline() {
     rememberUndo()
     setClips((items) => {
       const selectedMoving = items.find((clip) => clip.id === sourceId)
+      if (isLocked(selectedMoving) || tracks.find((track) => track.id === trackId)?.locked) return items
       const moving = selectedMoving?.type === 'audio' ? items.find((clip) => clip.id === selectedMoving.linkedClipId) || selectedMoving : selectedMoving
       if (!moving) return items
       const movingIds = new Set()
       const addMovingClip = (id) => {
         const item = items.find((clip) => clip.id === id)
-        if (!item) return
+        if (!item || isLocked(item)) return
         movingIds.add(item.id)
-        if (item.type === 'video') items.filter((clip) => clip.linkedClipId === item.id).forEach((audio) => movingIds.add(audio.id))
-        if (item.type === 'audio' && item.linkedClipId) movingIds.add(item.linkedClipId)
+        if (item.type === 'video') items.filter((clip) => clip.linkedClipId === item.id && !isLocked(clip)).forEach((audio) => movingIds.add(audio.id))
+        if (item.type === 'audio' && item.linkedClipId && !isLocked(items.find((clip) => clip.id === item.linkedClipId))) movingIds.add(item.linkedClipId)
       }
       addMovingClip(sourceId)
       selectedClipIds.forEach(addMovingClip)
       const movingClips = items.filter((clip) => movingIds.has(clip.id))
-      const originalStart = moving.timelineStart
-      const desiredDelta = Math.max(-originalStart, (Number(requestedStart) || 0) - originalStart)
+      const originalStart = selectedMoving.timelineStart
+      const earliestStart = Math.min(...movingClips.map((item) => item.timelineStart))
+      const desiredDelta = Math.max(-earliestStart, (Number(requestedStart) || 0) - originalStart)
       const trackOf = (clip) => clip.trackId || (clip.type === 'audio' ? 'audio-1' : 'video-1')
       const targetTrack = (clip) => clip.id === sourceId ? trackId : trackOf(clip)
-      const collides = (a, b, delta) => a.timelineStart + delta < b.timelineStart + getClipTimelineDuration(b) - 0.01
-        && a.timelineStart + delta + getClipTimelineDuration(a) > b.timelineStart + 0.01
+      const overlap = (a, b, delta) => Math.max(0, Math.min(a.timelineStart + delta + getClipTimelineDuration(a), b.timelineStart + getClipTimelineDuration(b)) - Math.max(a.timelineStart + delta, b.timelineStart))
+      // Existing overlaps can occur on linked audio tracks. Moving a group
+      // away from one must not be rejected as a newly created collision.
+      const collides = (a, b, delta) => {
+        const previous = trackOf(a) === targetTrack(a) ? overlap(a, b, 0) : 0
+        return overlap(a, b, delta) > Math.max(0.01, previous + 0.001)
+      }
       const candidates = [desiredDelta]
       movingClips.forEach((item) => items.filter((other) => !movingIds.has(other.id) && trackOf(other) === targetTrack(item)).forEach((other) => {
         candidates.push(other.timelineStart - (item.timelineStart + getClipTimelineDuration(item)))
         candidates.push(other.timelineStart + getClipTimelineDuration(other) - item.timelineStart)
       }))
       candidates.sort((a, b) => Math.abs(a - desiredDelta) - Math.abs(b - desiredDelta))
-      const delta = candidates.find((candidate) => candidate >= -originalStart - 0.001 && movingClips.every((item) =>
+      const delta = candidates.find((candidate) => candidate >= -earliestStart - 0.001 && movingClips.every((item) =>
         items.filter((other) => !movingIds.has(other.id) && trackOf(other) === targetTrack(item)).every((other) => !collides(item, other, candidate))))
-        ?? Math.max(-originalStart, ...items.filter((item) => !movingIds.has(item.id)).map((item) => item.timelineStart + getClipTimelineDuration(item) - originalStart))
+        ?? Math.max(-earliestStart, ...items.filter((item) => !movingIds.has(item.id)).map((item) => item.timelineStart + getClipTimelineDuration(item) - earliestStart))
       return items.map((clip) => {
         if (!movingIds.has(clip.id)) return clip
         return { ...clip, timelineStart: Math.max(0, clip.timelineStart + delta), ...(clip.id === sourceId ? { trackId } : {}) }
@@ -476,10 +502,10 @@ export function useEditingTimeline() {
 
   const removeTrack = (trackId) => {
     const track = tracks.find((item) => item.id === trackId)
-    if (!track || tracks.filter((item) => item.type === track.type).length <= 1) return
+    if (!track || track.locked || !tracks.some((item) => item.type === track.type && item.id !== trackId && !item.locked)) return
     rememberUndo()
     const remainingTracks = tracks.filter((item) => item.id !== trackId)
-    const replacement = remainingTracks.find((item) => item.type === track.type)
+    const replacement = remainingTracks.find((item) => item.type === track.type && !item.locked)
     setTracks(remainingTracks)
     setClips((items) => items.map((clip) => (clip.trackId || (clip.type === 'audio' ? 'audio-1' : 'video-1')) === trackId ? { ...clip, trackId: replacement.id } : clip))
   }

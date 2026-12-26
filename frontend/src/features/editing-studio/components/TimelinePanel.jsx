@@ -1,4 +1,4 @@
-import { Film, Music2, Pause, Play, Shrink, Maximize2, Plus, Minus, SlidersHorizontal, AudioLines, ChevronRight, CircleSlash } from 'lucide-react'
+import { Film, Music2, Pause, Play, Shrink, Maximize2, Plus, Minus, SlidersHorizontal, AudioLines, ChevronRight, CircleSlash, Lock, Unlock } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { formatTime, formatTimecode } from '../utils/format'
 import { getClipTimelineDuration } from '../utils/retime'
@@ -47,6 +47,7 @@ function AudioWaveform({ clip }) {
 
 export default function TimelinePanel({ clips, tracks, selectedId, selectedIds = [], activeClipId, playhead, totalDuration, onSelectClip, onSelectClips, onClearSelection, onPreviewClip, onSetPlayhead, onMoveClip, onTrimClip, onSetClipSpeed, onResizeClipWithSpeed, onSeparateAudio, onAddTrack, onRemoveTrack, onUpdateTrack, playing, onTogglePlayback, compactClips, onToggleCompact, zoomPercent, onZoomChange, style, frameRate = 24, onNudgePlayhead, onNudgeClip }) {
   const scrubPointerId = useRef(null)
+  const scrubGrabOffset = useRef(0)
   const trackGesture = useRef(null)
   const clipDrag = useRef(null)
   const trimDrag = useRef(null)
@@ -96,7 +97,7 @@ export default function TimelinePanel({ clips, tracks, selectedId, selectedIds =
       if (event.shiftKey) {
         const boundary = playhead
         const side = event.key === 'ArrowRight' ? 1 : -1
-        const ids = clips.filter((clip) => side > 0
+        const ids = clips.filter((clip) => !tracks.find((track) => track.id === (clip.trackId || (clip.type === 'audio' ? 'audio-1' : 'video-1')))?.locked).filter((clip) => side > 0
           ? clip.timelineStart >= boundary - 0.0001
           : clip.timelineStart + getClipTimelineDuration(clip) <= boundary + 0.0001
         ).map((clip) => clip.id)
@@ -109,7 +110,7 @@ export default function TimelinePanel({ clips, tracks, selectedId, selectedIds =
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [focused, pointerInsideTimeline, onTogglePlayback, selectedId, speedBarClipId, clips, playhead, onSelectClips, onNudgeClip, onNudgePlayhead])
+  }, [focused, pointerInsideTimeline, onTogglePlayback, selectedId, speedBarClipId, clips, tracks, playhead, onSelectClips, onNudgeClip, onNudgePlayhead])
 
   useEffect(() => {
     if (!contextMenu) return undefined
@@ -135,9 +136,9 @@ export default function TimelinePanel({ clips, tracks, selectedId, selectedIds =
     return () => observer.disconnect()
   }, [])
 
-  const updateFromPointer = (event, track) => {
+  const updateFromPointer = (event, track, offset = 0) => {
     const rect = track.getBoundingClientRect()
-    onSetPlayhead(Math.round(Math.max(0, Math.min(totalDuration, (event.clientX - rect.left) / pixelsPerSecond)) * frameRate) / frameRate)
+    onSetPlayhead(Math.round(Math.max(0, Math.min(totalDuration, (event.clientX - rect.left - offset) / pixelsPerSecond)) * frameRate) / frameRate)
   }
   const handleTrackPointerDown = (event) => {
     if (event.button !== 0 || event.target.closest('button, .timeline-clip, .timeline-playhead')) return
@@ -150,8 +151,9 @@ export default function TimelinePanel({ clips, tracks, selectedId, selectedIds =
     event.stopPropagation()
     const track = event.currentTarget.closest('.timeline-track')
     scrubPointerId.current = event.pointerId
+    const headRect = event.currentTarget.getBoundingClientRect()
+    scrubGrabOffset.current = event.clientX - (headRect.left + headRect.width / 2)
     track.setPointerCapture(event.pointerId)
-    updateFromPointer(event, track)
   }
   const handleTrackPointerMove = (event) => {
     const gesture = trackGesture.current
@@ -164,7 +166,7 @@ export default function TimelinePanel({ clips, tracks, selectedId, selectedIds =
         setMarquee({ left: Math.min(gesture.startX, event.clientX), top: Math.min(gesture.startY, event.clientY), width: Math.abs(event.clientX - gesture.startX), height: Math.abs(event.clientY - gesture.startY) })
       }
     }
-    if (scrubPointerId.current === event.pointerId) updateFromPointer(event, event.currentTarget)
+    if (scrubPointerId.current === event.pointerId) updateFromPointer(event, event.currentTarget, scrubGrabOffset.current)
   }
   const endTrackScrub = (event) => {
     const gesture = trackGesture.current
@@ -189,6 +191,7 @@ export default function TimelinePanel({ clips, tracks, selectedId, selectedIds =
     if (scrubPointerId.current === event.pointerId) scrubPointerId.current = null
   }
   const handleClipPointerDown = (event, clip) => {
+    if (tracks.find((track) => track.id === (clip.trackId || (clip.type === 'audio' ? 'audio-1' : 'video-1')))?.locked) { event.stopPropagation(); return }
     if (event.button !== 0) return
     if (event.shiftKey) { event.stopPropagation(); return }
     const clipBounds = event.currentTarget.getBoundingClientRect()
@@ -207,12 +210,15 @@ export default function TimelinePanel({ clips, tracks, selectedId, selectedIds =
     event.preventDefault()
     event.stopPropagation()
     if (!selectedIds.includes(clip.id)) onSelectClip(clip.id)
-    const draggedIds = selectedIds.includes(clip.id) ? selectedIds : [clip.id]
+    const draggedIds = (selectedIds.includes(clip.id) ? selectedIds : [clip.id]).filter((id) => {
+      const item = clips.find((entry) => entry.id === id)
+      return item && !tracks.find((track) => track.id === (item.trackId || (item.type === 'audio' ? 'audio-1' : 'video-1')))?.locked
+    })
     const dragged = new Set(draggedIds)
     draggedIds.forEach((id) => {
       const selected = clips.find((item) => item.id === id)
-      if (selected?.type === 'video') clips.filter((item) => item.linkedClipId === selected.id).forEach((audio) => dragged.add(audio.id))
-      if (selected?.type === 'audio' && selected.linkedClipId) dragged.add(selected.linkedClipId)
+      if (selected?.type === 'video') clips.filter((item) => item.linkedClipId === selected.id && !tracks.find((track) => track.id === item.trackId)?.locked).forEach((audio) => dragged.add(audio.id))
+      if (selected?.type === 'audio' && selected.linkedClipId && !tracks.find((track) => track.id === clips.find((item) => item.id === selected.linkedClipId)?.trackId)?.locked) dragged.add(selected.linkedClipId)
     })
     const button = event.currentTarget
     const track = button.closest('.timeline-track')
@@ -236,6 +242,7 @@ export default function TimelinePanel({ clips, tracks, selectedId, selectedIds =
     button.setPointerCapture(event.pointerId)
   }
   const handleSpeedPointerDown = (event, clip, edge) => {
+    if (tracks.find((track) => track.id === clip.trackId)?.locked) { event.stopPropagation(); return }
     event.preventDefault()
     event.stopPropagation()
     if (selectedId !== clip.id) onSelectClip(clip.id)
@@ -357,13 +364,14 @@ export default function TimelinePanel({ clips, tracks, selectedId, selectedIds =
             <div className={`timeline-track-label ${track.muted ? 'muted' : ''}`} onPointerDown={(event) => { if (!event.target.closest('button,input')) onClearSelection?.() }}>
               <div className="timeline-track-controls">
                 <button className="timeline-add-track" title={track.type === 'video' ? '在上方添加视频轨道' : '在下方添加音频轨道'} aria-label={track.type === 'video' ? '在上方添加视频轨道' : '在下方添加音频轨道'} onClick={() => onAddTrack(track.type, track.id)}><Plus size={13} /></button>
-                <button className="timeline-remove-track" title={tracks.filter((item) => item.type === track.type).length <= 1 ? '至少保留一条该类型轨道' : '删除此轨道'} aria-label="删除此轨道" disabled={tracks.filter((item) => item.type === track.type).length <= 1} onClick={() => onRemoveTrack(track.id)}><Minus size={13} /></button>
+                <button className="timeline-remove-track" title={track.locked ? '请先解锁轨道' : !tracks.some((item) => item.type === track.type && item.id !== track.id && !item.locked) ? '需要另一条未锁定的同类型轨道' : '删除此轨道'} aria-label="删除此轨道" disabled={track.locked || !tracks.some((item) => item.type === track.type && item.id !== track.id && !item.locked)} onClick={() => onRemoveTrack(track.id)}><Minus size={13} /></button>
+                <button className={`timeline-lock-track ${track.locked ? 'active' : ''}`} title={track.locked ? '解锁轨道' : '锁定轨道'} aria-label={track.locked ? '解锁轨道' : '锁定轨道'} aria-pressed={Boolean(track.locked)} onClick={() => onUpdateTrack(track.id, { locked: !track.locked })}>{track.locked ? <Lock size={13} /> : <Unlock size={13} />}</button>
               </div>
               {track.type === 'audio' && <button className={`timeline-mute-track ${track.muted ? 'active' : ''}`} title={track.muted ? '取消此轨道静音' : '静音此轨道'} aria-label={track.muted ? '取消此轨道静音' : '静音此轨道'} onClick={() => onUpdateTrack(track.id, { muted: !track.muted })}><CircleSlash size={13} /></button>}
               {track.type === 'video' ? <Film size={14} /> : <Music2 size={14} />}{editingTrackId === track.id ? <input autoFocus className="timeline-track-name-input" value={trackNameDraft} onChange={(event) => setTrackNameDraft(event.target.value)} onBlur={() => { const name = trackNameDraft.trim(); if (name) onUpdateTrack(track.id, { name }); setEditingTrackId(null) }} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') setEditingTrackId(null) }} /> : <span title="双击编辑轨道名称" onDoubleClick={() => { setTrackNameDraft(track.name); setEditingTrackId(track.id) }}>{track.name}</span>}
             </div>
             <div
-              className={`timeline-track ${track.type === 'audio' ? 'audio-track' : ''} ${track.muted ? 'muted' : ''}`}
+              className={`timeline-track ${track.type === 'audio' ? 'audio-track' : ''} ${track.muted ? 'muted' : ''} ${track.locked ? 'locked' : ''}`}
               data-track-id={track.id}
               data-track-type={track.type}
               style={{ width: trackWidth, '--timeline-pps': `${pixelsPerSecond}px`, '--timeline-tick': `${pixelsPerSecond * 5}px` }}
